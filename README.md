@@ -11,41 +11,75 @@ always points at the current build and is safe to share.
 
 Browser extension for Firefox, Chrome, Edge and other Chromium-based browsers.
 
-Current release: `2.1.0`
+Current release: `2.2.0`
 
 ## What it does
 
 - blocks popunder windows opened through `window.open` on `filmizip.com`
 - blocks click traps: invisible new-tab anchors laid over the page, and links
   carrying affiliate click ids
-- blocks synthetic navigation via `anchor.click()` and `form.submit()`, the
-  paths a popunder falls back to once `window.open` is taken away
+- guards `window.open` in every same-origin frame and the legacy
+  three-argument `document.open`, so a popunder cannot fetch a clean
+  `window.open` from a freshly inserted `about:blank` iframe
+- blocks navigation started by script instead of by your click -
+  `anchor.click()`, a dispatched click event, `form.submit()` - when it goes
+  to an ad or affiliate URL, or opens another site in a new tab. That is what
+  an invisible click-catcher over the player does: it builds a link in script
+  and clicks it for you.
+- stops known ad networks (PopAds, Propeller, DoubleClick, ...) from loading
+  at all, inside Filmizip tabs
 - removes ad slots and full-screen ad interstitials injected at runtime
 - stops the tracker iframes that the `vidmoly.biz` player injects around the video before playback
-- toolbar toggle to turn blocking off when a page misbehaves
+- defuses invisible links laid over the player: a see-through, page-sized link
+  to another site is made click-through before you reach it, and a click that
+  lands on one anyway is stopped, so it reaches the player underneath
+- closes any tab a Filmizip page opens onto another site unless you clicked
+  a visible link to it - whatever trick opened it (`window.open`, an
+  invisible link over the player, a form, ...)
+- works by itself: no setup, nothing to enable per player
+- one switch to turn it off, and a list of what was blocked on the current tab
 - badge counter showing how many items were blocked on the current tab
-- optional console logging of every blocked item, for diagnosing a leak
+- per-feature switches and console logging under "Advanced", for diagnosing a leak
 
 ## Supported sites
 
-Built in:
+`filmizip.com`, and every video player and ad frame it embeds, whatever
+domain that frame comes from.
 
-- `filmizip.com`
-- `vidmoly.biz` (one of the video embeds loaded by Filmizip)
+Filmizip serves its players from short-lived, rotating domains (`q8y5z.com`,
+`vidstream.uns.bio`, `vidz.playerp2p.com`, ...), and the players nest ad
+frames of yet other domains, so no fixed list of hosts can cover them.
+Versions before `2.2.0` asked the user to grant each player host from the
+popup; in practice nobody could find the right host to enable, and the ad
+frames nested inside a player were missed even when they did.
 
-Filmizip serves its other players from short-lived, rotating domains
-(`q8y5z.com`, `vidstream.uns.bio`, `vidz.playerp2p.com`, ...), so a fixed match
-list in the manifest goes stale within weeks. Instead the extension ships with
-**no broad host access**: the content script on `filmizip.com` reports which
-third-party frames the page actually loaded, the popup lists them, and each one
-can be granted with a single click. Firefox asks for permission once per host
-and the grant is remembered.
+So the extension now asks for site access once, at install, and scopes itself
+to Filmizip tabs instead of to a host list:
+
+- on any other website's own page both scripts return immediately - nothing
+  is patched and nothing is written to the page
+- in a frame on an unknown host, the scripts ask the background whether the
+  frame's tab is a Filmizip tab (from `sender.tab.url`) and stay inert unless
+  it is
+- the network rules are limited to Filmizip as the initiator, and to the ids
+  of the tabs that currently show Filmizip
 
 Poki support was removed in `2.0.0`; the project now targets Filmizip only.
 
 ## How it works
 
-Two content scripts run at `document_start`:
+The first line is network blocking. `background.js` keeps a small set of
+`declarativeNetRequest` rules that refuse requests to known ad networks, so
+their popunder code is never downloaded. Each rule exists twice: as a dynamic
+rule limited by `initiatorDomains` to Filmizip and vidmoly, which is in place
+before any page loads, and as a session rule limited by `tabIds` to the tabs
+currently showing Filmizip, which covers the rotating player hosts and the ad
+frames inside them. The tab rules are rebuilt as Filmizip tabs open, navigate
+and close; all rules are removed while blocking or the "Ad networks" switch is
+off.
+
+Everything not on that list is handled in the page. Two content scripts run
+at `document_start`:
 
 - `content.js` (isolated world) removes ad containers and overlays. It scans only
   the subtrees a `MutationObserver` reports as added, throttled to one pass per
@@ -65,7 +99,8 @@ The toolbar toggle writes `enabled` to `storage.local`. The content script
 mirrors it onto `<html data-popup-blocker="on|off">`, which `style.css` and the
 MAIN-world script both read - one flag reaching CSS, DOM cleanup and the
 `window.open` guard. Blocking is the default, so nothing flashes while storage
-resolves.
+resolves. The page can write that attribute too, so the content script watches
+it and puts back any value it did not set itself.
 
 ## Diagnosing whether it worked
 
@@ -89,18 +124,27 @@ otherwise frequency capping, not the extension, decides what you see.
 ## Privacy
 
 No data is collected, stored or transmitted. The extension makes no network
-requests of its own. It ships with no broad host access; any additional host is
-granted explicitly by the user from the popup and can be revoked there or from
-`about:addons`.
+requests of its own, and its network rules only ever block - they never
+redirect, rewrite or log a request.
 
-The host list shown in the popup comes from reading the `src` attribute of
-iframes on the page - an attribute read, not cross-origin access - and is kept
-in memory per tab, never stored or sent anywhere.
+It holds access to all sites (`host_permissions: ["*://*/*"]`) because the
+players it protects live on domains that change every few weeks. It uses that
+access for three things only: to run inside frames of Filmizip tabs, to read
+a tab's address to tell whether it is a Filmizip tab, and - with
+`webNavigation` - to see which tab opened a new one, so an ad tab opened from
+Filmizip can be closed. On every other site the
+scripts exit before doing anything. Access can be withdrawn in `about:addons`;
+the popup then says the players are unprotected and offers it back.
+
+The list of blocked items shown in the popup is kept per tab in
+`storage.session`, which lives in memory, is never written to disk, is cleared
+when the tab closes or the browser exits, and is never sent anywhere.
 
 ## Development
 
 ```sh
 npm install
+npm test              # jsdom tests for the guard, content script and background
 npm run lint          # web-ext lint - run this before every AMO upload
 npm start             # launches Firefox with the extension loaded
 npm run build         # dist/popup_overlay_blocker-<version>.zip        (Firefox)
@@ -153,12 +197,18 @@ points at.
 Releasing a new version, in order:
 
 1. Bump `version` in `manifest.json` and `package.json`
-2. `npm run lint && npm run sign`
+2. `npm test && npm run lint && npm run sign`
 3. Commit `popup-overlay-blocker.xpi` and `updates.json` together, push to `main`
 
 That is the whole release. Both files are written by `npm run sign`, and
 committing them in one go is what keeps them consistent: `updates.json`
 announces a version, and the `.xpi` sitting next to it *is* that version.
+
+A release that adds a permission does not update silently. Firefox holds it
+and shows a notice in the ☰ menu until the user accepts the new permission;
+until then they stay on the previous version. `2.2.0` is such a release - it
+adds `declarativeNetRequest`, `webNavigation` and access to all sites - so
+mention it wherever users get release news.
 
 Publishing a GitHub release as well is optional and changes nothing - the
 download link and the update check both read from the default branch, not from
@@ -178,9 +228,9 @@ Firefox - drag it onto a Firefox window, or `Ctrl+O`, or ☰ → Add-ons and the
 It is signed by Mozilla, so ordinary Firefox installs it without any config
 changes, and it survives a restart.
 
-After installing, click the toolbar icon while a film is open and press
-**Enable** next to the player's domain. Filmizip serves its players from
-rotating domains, so each new one is granted once, by you, and remembered.
+Firefox shows the permissions once, while installing - accept them, and that
+is all. There is nothing to set up: open a film on filmizip.com and the
+protection is already running, players included.
 
 Updates are automatic. `browser_specific_settings.gecko.update_url` points at
 `updates.json` on the default branch, Firefox polls it, and installs the build
@@ -215,10 +265,12 @@ Chrome or Edge:
 4. Answer "no" to the minified/bundled code question - no source upload is required
 5. In the notes to reviewers, state that the MAIN-world script is loaded by the
    manifest, no remote code is used, and no data is collected
-6. Expect a question about `optional_host_permissions: ["*://*/*"]`. Answer that
-   nothing is requested at install time, that each host is granted individually
-   by the user from the popup, and that a fixed match list cannot work because
-   the player domains rotate
+6. Expect a question about `host_permissions: ["*://*/*"]`. Answer that the
+   video players Filmizip embeds live on domains that rotate every few weeks,
+   that the scripts exit immediately on any page outside a Filmizip tab, and
+   that the per-host opt-in of earlier versions failed real users
+7. `declarativeNetRequest` is used for block rules only, each limited by
+   `initiatorDomains` to Filmizip or by `tabIds` to open Filmizip tabs
 
 `browser_specific_settings.gecko` carries the add-on id, the minimum version and
 `data_collection_permissions: { required: ["none"] }`, which AMO requires as an
@@ -227,3 +279,11 @@ explicit no-data-collection declaration.
 Upload the artifact from `npm run build`, not the one from `npm run build:chrome`.
 `npm run lint` must report zero errors **and zero warnings** - Firefox rejects
 unknown manifest keys, including `_`-prefixed comment keys that Chrome tolerates.
+
+## Author
+
+Made by **[FoxVR-sudo](https://github.com/FoxVR-sudo)**.
+
+Bug reports and leaking popunders are welcome as
+[issues](https://github.com/FoxVR-sudo/filmizip-adblock-popup-remover/issues) -
+the "Copy list" button in the popup gives exactly what is needed to report one.

@@ -8,70 +8,96 @@
 <body>
     <h1>Popup &amp; Overlay Blocker</h1>
 
-    <label class="toggle">
+    <label class="toggle main">
         <input type="checkbox" id="enabled" checked>
-        <span>Blocking enabled</span>
+        <span>Protection</span>
     </label>
 
-    <p class="hint" id="hint"></p>
+    <p class="status" id="status"></p>
+
+    <div class="alert" id="permission" hidden>
+        <p>Blocking needs access to the video players Filmizip embeds.</p>
+        <button type="button" id="grant" class="wide primary">Allow access</button>
+    </div>
 
     <hr>
 
-    <h2>Players on this page</h2>
-    <ul class="frames" id="frames"></ul>
-    <button type="button" id="enable-all" class="wide" hidden>Enable all</button>
-    <p class="hint" id="frames-hint"></p>
+    <h2 id="log-heading">Blocked on this page</h2>
+    <ol class="log" id="log"></ol>
+    <p class="hint" id="log-hint"></p>
+    <button type="button" id="copy-log" class="wide" hidden>Copy list</button>
 
     <hr>
 
-    <h2 id="granted-heading">Enabled hosts</h2>
-    <ul class="frames" id="granted"></ul>
-    <p class="hint" id="granted-hint"></p>
+    <details>
+        <summary>Advanced</summary>
 
-    <hr>
+        <p class="hint">
+            Everything is on by default except the last two. If a page stops
+            working, switch these off one at a time and reload to find which
+            one is responsible.
+        </p>
 
-    <h2>What to block</h2>
+        <label class="toggle">
+            <input type="checkbox" id="mod-traps">
+            <span>Invisible links</span>
+        </label>
+        <p class="note">Stops see-through links laid over the player that open ads. Safe.</p>
 
-    <label class="toggle">
-        <input type="checkbox" id="mod-ads">
-        <span>Ad containers</span>
-    </label>
-    <p class="note">Exact ad selectors only. Safe.</p>
+        <label class="toggle">
+            <input type="checkbox" id="mod-tabs">
+            <span>Close ad tabs</span>
+        </label>
+        <p class="note">Closes tabs Filmizip opens onto other sites unless you clicked a visible link. Switch off if a real link of yours gets closed.</p>
 
-    <label class="toggle">
-        <input type="checkbox" id="mod-open">
-        <span>Popunder windows</span>
-    </label>
-    <p class="note">Guards <code>window.open</code>. Safe.</p>
+        <label class="toggle">
+            <input type="checkbox" id="mod-network">
+            <span>Ad networks</span>
+        </label>
+        <p class="note">Stops known ad networks from loading at all. Safe.</p>
 
-    <label class="toggle">
-        <input type="checkbox" id="mod-overlays">
-        <span>Full-screen overlays</span>
-    </label>
-    <p class="note">Guesses by size and naming. Can remove real page elements.</p>
+        <label class="toggle">
+            <input type="checkbox" id="mod-open">
+            <span>Popunder windows</span>
+        </label>
+        <p class="note">Guards <code>window.open</code>. Safe.</p>
 
-    <label class="toggle">
-        <input type="checkbox" id="mod-clicks">
-        <span>Click traps</span>
-    </label>
-    <p class="note">Intercepts clicks and link navigation. Can break buttons.</p>
+        <label class="toggle">
+            <input type="checkbox" id="mod-synthetic">
+            <span>Scripted ad links</span>
+        </label>
+        <p class="note">Stops scripts opening ad or affiliate links. Safe.</p>
 
-    <p class="hint">
-        If a page stops working, switch these off one at a time and reload to
-        find which one is responsible.
-    </p>
+        <label class="toggle">
+            <input type="checkbox" id="mod-ads">
+            <span>Ad containers</span>
+        </label>
+        <p class="note">Removes known ad slots. Safe.</p>
 
-    <hr>
+        <label class="toggle">
+            <input type="checkbox" id="mod-overlays">
+            <span>Full-screen overlays</span>
+        </label>
+        <p class="note">Guesses by size and naming. Can remove real page elements.</p>
 
-    <label class="toggle">
-        <input type="checkbox" id="debug">
-        <span>Log to console</span>
-    </label>
+        <label class="toggle">
+            <input type="checkbox" id="mod-clicks">
+            <span>Click traps</span>
+        </label>
+        <p class="note">Intercepts clicks on invisible full-page links. Can break buttons.</p>
 
-    <p class="hint">
-        Prints every blocked item to the page console (F12). Reload the page
-        after switching this on.
-    </p>
+        <label class="toggle">
+            <input type="checkbox" id="debug">
+            <span>Log to console</span>
+        </label>
+        <p class="note">Prints every blocked and allowed item to the page console (F12). Reload after switching on.</p>
+    </details>
+
+    <footer class="signature">
+        Made with ♥ by
+        <a href="https://github.com/FoxVR-sudo" target="_blank" rel="noopener">FoxVR-sudo</a>
+        · <a href="https://github.com/FoxVR-sudo/filmizip-adblock-popup-remover" target="_blank" rel="noopener">v<span id="version"></span></a>
+    </footer>
 
     <script src="popup.js"></script>
 </body>

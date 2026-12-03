@@ -58,33 +58,40 @@ hr {
     opacity: 0.15;
 }
 
-.frames {
+.toggle.main {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.toggle.main input {
+    width: 18px;
+    height: 18px;
+}
+
+.status {
+    margin: 8px 0 0;
+    opacity: 0.75;
+}
+
+.status.ok {
+    color: #1a7f37;
+    opacity: 1;
+}
+
+.status.warn {
+    color: #9a6700;
+    opacity: 1;
+}
+
+.alert {
+    margin-top: 10px;
+    padding: 10px;
+    border-radius: 6px;
+    background: color-mix(in srgb, #d4a72c 18%, transparent);
+}
+
+.alert p {
     margin: 0;
-    padding: 0;
-    list-style: none;
-}
-
-.frames li {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 4px 0;
-}
-
-.frames .host {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
-    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-    font-size: 12px;
-}
-
-.frames button {
-    flex: none;
-    padding: 3px 9px;
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
 }
 
 .wide {
@@ -97,21 +104,82 @@ hr {
     cursor: pointer;
 }
 
-.frames .state {
-    flex: none;
-    font-size: 11px;
+.wide.primary {
+    font-weight: 600;
+}
+
+details summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.04em;
+    opacity: 0.6;
+}
+
+details[open] summary {
+    margin-bottom: 8px;
+}
+
+details .hint {
+    margin: 0 0 10px;
+}
+
+.log {
+    max-height: 180px;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.log li {
+    padding: 4px 0;
+    border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.log li:first-child {
+    border-top: 0;
+}
+
+.log .kind {
+    font-weight: 600;
+}
+
+.log .meta {
+    float: right;
+    font-size: 11px;
     opacity: 0.55;
 }
 
-.frames .state.ok {
-    color: #1a7f37;
-    opacity: 1;
+.log .info {
+    display: block;
+    overflow-wrap: anywhere;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 11px;
+    opacity: 0.75;
+}
+
+.signature {
+    margin-top: 16px;
+    padding-top: 10px;
+    border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+    font-size: 11px;
+    text-align: center;
+    opacity: 0.6;
+}
+
+.signature a {
+    color: inherit;
+    font-weight: 600;
 }
 
 @media (prefers-color-scheme: dark) {
-    .frames .state.ok {
+    .status.ok {
         color: #3fb950;
+    }
+
+    .status.warn {
+        color: #d29922;
     }
 }

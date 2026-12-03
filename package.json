@@ -1,12 +1,13 @@
 {
   "name": "popup-overlay-blocker",
-  "version": "2.1.0",
-  "description": "Blocks popunder windows, click traps and intrusive ad overlays on filmizip.com and the vidmoly video embeds it loads.",
+  "version": "2.2.0",
+  "description": "Blocks popunder windows, click traps and intrusive ad overlays on filmizip.com and every video player it embeds - automatically, with nothing to set up.",
   "private": true,
   "license": "MIT",
   "author": "FoxVR-sudo",
   "homepage": "https://github.com/FoxVR-sudo/filmizip-adblock-popup-remover",
   "scripts": {
+    "test": "node --test \"tests/*.test.mjs\"",
     "lint": "web-ext lint --self-hosted",
     "lint:listed": "web-ext lint",
     "start": "web-ext run",
@@ -17,6 +18,7 @@
     "build:chrome": "node scripts/build-chrome.mjs && web-ext build --source-dir build/chrome --overwrite-dest --artifacts-dir dist --filename \"{name}-{version}-chrome.zip\""
   },
   "devDependencies": {
+    "jsdom": "^24.1.3",
     "web-ext": "^8.3.0"
   },
   "webExt": {
@@ -25,6 +27,7 @@
       "dist",
       "build",
       "scripts",
+      "tests",
       "*.xpi",
       "updates.json",
       "node_modules",

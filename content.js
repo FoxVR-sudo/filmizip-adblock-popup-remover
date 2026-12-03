@@ -1,3 +1,8 @@
+/*
+ * Popup & Overlay Blocker - by FoxVR-sudo
+ * https://github.com/FoxVR-sudo/filmizip-adblock-popup-remover
+ */
+
 /**
  * Isolated-world content script.
  *
@@ -6,10 +11,15 @@
  * (window.open, iframe injection) lives in page-script.js, which runs in the
  * MAIN world - no injection, no remote code.
  *
- * Wrapped in an IIFE because this file is registered both statically (for the
- * known hosts) and dynamically (for hosts the user grants at runtime); the two
- * can overlap, and top-level const declarations would collide on the second
- * run.
+ * Where it runs: Filmizip serves its players from rotating domains, and the
+ * players nest ad frames of yet other domains, so the manifest injects this
+ * into every frame of every site. It does nothing unless it is inside a
+ * Filmizip tab:
+ *
+ * - a top-level page on any other site returns at once, without touching
+ *   the DOM
+ * - a frame on an unknown host asks the background whether its tab is a
+ *   Filmizip tab, and stays inert unless the answer is yes
  */
 (() => {
     const ext = globalThis.browser ?? globalThis.chrome;
@@ -23,6 +33,34 @@
     const HOSTNAME = window.location.hostname;
     const IS_TOP = window.top === window;
     const IS_VIDMOLY = HOSTNAME === "vidmoly.biz" || HOSTNAME.endsWith(".vidmoly.biz");
+
+    /** Must match TRUSTED_HOSTS in page-script.js and STATIC_HOSTS in background.js. */
+    const TRUSTED_HOSTS = ["filmizip.com", "vidmoly.biz"];
+    const IS_TRUSTED = TRUSTED_HOSTS.some((base) => HOSTNAME === base || HOSTNAME.endsWith(`.${base}`));
+
+    // Some other website's own page: nothing to do, not even an attribute.
+    if (IS_TOP && !IS_TRUSTED) {
+        return;
+    }
+
+    /**
+     * Where the browser exposes the frame's ancestors, the top-level site is
+     * known without asking anyone, and a frame on some other website can
+     * leave before doing any work. Elsewhere the background decides.
+     */
+    const ancestors = window.location.ancestorOrigins;
+    const topOrigin = ancestors && ancestors.length > 0 ? ancestors[ancestors.length - 1] : "";
+    const TOP_HOST = (() => {
+        try {
+            return topOrigin ? new URL(topOrigin).hostname : "";
+        } catch {
+            return "";
+        }
+    })();
+
+    if (TOP_HOST && !TRUSTED_HOSTS.some((base) => TOP_HOST === base || TOP_HOST.endsWith(`.${base}`))) {
+        return;
+    }
 
     /**
      * Containers that are unambiguously ad slots. Deliberately narrow:
@@ -66,8 +104,6 @@
     const OVERLAY_HEIGHT_RATIO = 0.4;
 
     const SCAN_THROTTLE_MS = 200;
-    const FRAME_REPORT_MS = 2000;
-    const ANNOUNCE_MS = 5000;
 
     /** Reported by the MAIN-world script; detail is "kind|info" (Xray-safe string). */
     const BLOCK_EVENT = "popup-blocker:blocked";
@@ -84,6 +120,10 @@
     const MODULE_DEFAULTS = {
         ads: true,        // exact ad-container selectors
         open: true,       // window.open guard
+        synthetic: true,  // anchor.click()/form.submit() to ad destinations
+        network: true,    // ad network requests (enforced by the background)
+        tabs: true,       // close ad tabs opened from Filmizip (enforced by the background)
+        traps: true,      // invisible page-sized links to other sites
         overlays: false,  // full-screen interstitial heuristic
         clicks: false     // click traps and synthetic navigation
     };
@@ -98,6 +138,14 @@
      * only elements that are actually fixed/sticky stay eligible for re-checks.
      */
     const settled = new WeakSet();
+
+    /**
+     * Roots whose own attributes changed. An interstitial usually sits in the
+     * DOM from the start and only becomes fixed when a class is added, so an
+     * element that was settled earlier must be measured again - together with
+     * its subtree, since a parent's class often drives the child's position.
+     */
+    const recheckRoots = new WeakSet();
 
     // -----------------------------------------------------------------------
     // Reporting
@@ -117,10 +165,26 @@
         }
     }
 
-    function reportBlocked(count) {
-        if (count > 0) {
-            send({ type: "blocked", count });
+    /**
+     * Sends what was blocked, not just how many, so the popup can list it.
+     * Kinds and details are capped: the MAIN-world reports arrive through a
+     * DOM event the page could also fire, and a page-made string should not
+     * be able to bloat session storage.
+     */
+    function reportBlocked(items) {
+        if (items.length === 0) {
+            return;
         }
+
+        send({
+            type: "blocked",
+            count: items.length,
+            host: HOSTNAME,
+            items: items.slice(0, 10).map(({ kind, info }) => ({
+                kind: String(kind).slice(0, 40),
+                info: String(info).slice(0, 160)
+            }))
+        });
     }
 
     /** Describes a node compactly enough to identify it in the console. */
@@ -132,89 +196,6 @@
         const src = node.getAttribute?.("src");
 
         return `${node.tagName.toLowerCase()}${id}${cls}${src ? ` src=${src.slice(0, 80)}` : ""}`;
-    }
-
-    /**
-     * Reports the third-party frames embedded here. The player hosts rotate, so
-     * the popup offers whatever is actually loaded rather than a hardcoded list.
-     * Only the src attribute is read - no cross-origin access is involved.
-     *
-     * This runs in every frame, not just the top one: a player frame embeds the
-     * ad network in a further nested frame, and a popunder fired from there is
-     * invisible to us until that host is granted too.
-     */
-    /** Below this an iframe is a share widget or a tracking pixel, not a player. */
-    const PLAYER_MIN_WIDTH = 300;
-    const PLAYER_MIN_HEIGHT = 150;
-
-    /** Video embeds ask for these; share buttons and tracking pixels never do. */
-    const PLAYER_ALLOW = /fullscreen|autoplay|encrypted-media|picture-in-picture/i;
-
-    /**
-     * Size alone is not enough. A player nested inside another frame is often
-     * measured before its container has been laid out, and it then reads as a
-     * widget forever. The permission attributes are declared in the markup, so
-     * they are true regardless of when the measurement happens.
-     */
-    function looksLikePlayer(frame, rect) {
-        if (frame.hasAttribute("allowfullscreen") || PLAYER_ALLOW.test(frame.getAttribute("allow") || "")) {
-            return true;
-        }
-
-        if (rect.width >= PLAYER_MIN_WIDTH && rect.height >= PLAYER_MIN_HEIGHT) {
-            return true;
-        }
-
-        // Fills its own document, whatever that document's size happens to be.
-        return rect.width >= window.innerWidth * 0.5 && rect.height >= window.innerHeight * 0.3;
-    }
-
-    function collectFrames() {
-        const found = new Map();
-
-        for (const frame of document.querySelectorAll("iframe[src]")) {
-            try {
-                const url = new URL(frame.getAttribute("src"), window.location.href);
-
-                if ((url.protocol !== "https:" && url.protocol !== "http:") || url.hostname === HOSTNAME) {
-                    continue;
-                }
-
-                const major = looksLikePlayer(frame, frame.getBoundingClientRect());
-
-                found.set(url.hostname, found.get(url.hostname) || major);
-            } catch {
-                // Relative or malformed src - nothing to offer.
-            }
-        }
-
-        return [...found].map(([host, major]) => ({ host, major }));
-    }
-
-    let lastAnnounce = 0;
-
-    /**
-     * Tells the background which frame this is and what it embeds.
-     *
-     * Repeated on a timer rather than sent once: the background is an event
-     * page, so Firefox unloads it when idle and its per-tab map goes with it.
-     * Without re-announcing, the popup shows every frame as inactive a minute
-     * after the page loaded, which is exactly when it gets opened.
-     */
-    function announce(force = false) {
-        if (!force && performance.now() - lastAnnounce < FRAME_REPORT_MS) {
-            return;
-        }
-
-        lastAnnounce = performance.now();
-
-        const frames = collectFrames();
-
-        if (frames.length > 0) {
-            log("frames detected", frames.map(({ host, major }) => `${host}${major ? " (player)" : ""}`).join(", "));
-        }
-
-        send({ type: "announce", host: HOSTNAME, top: IS_TOP, frames });
     }
 
     // -----------------------------------------------------------------------
@@ -240,7 +221,7 @@
     }
 
     function removeAdContainers(roots) {
-        let removed = 0;
+        const removed = [];
 
         for (const selector of REMOVE_SELECTORS) {
             eachMatch(roots, selector, (node) => {
@@ -249,8 +230,8 @@
                 }
 
                 log("removed ad container", describe(node), `(matched ${selector})`);
+                removed.push({ kind: "ad container", info: describe(node) });
                 node.remove();
-                removed += 1;
             });
         }
 
@@ -300,10 +281,13 @@
     }
 
     function removeOverlays(roots) {
-        let removed = 0;
+        const removed = [];
 
         for (const root of roots) {
             const candidates = [];
+            const recheck = recheckRoots.has(root);
+
+            recheckRoots.delete(root);
 
             if (root instanceof HTMLElement) {
                 candidates.push(root);
@@ -314,7 +298,7 @@
             }
 
             for (const node of candidates) {
-                if (!(node instanceof HTMLElement) || !node.isConnected || settled.has(node)) {
+                if (!(node instanceof HTMLElement) || !node.isConnected || (!recheck && settled.has(node))) {
                     continue;
                 }
 
@@ -325,8 +309,8 @@
 
                 if (isBlockingOverlay(node)) {
                     log("removed overlay", describe(node));
+                    removed.push({ kind: "overlay", info: describe(node) });
                     node.remove();
-                    removed += 1;
                 }
             }
         }
@@ -361,19 +345,19 @@
             return;
         }
 
-        const removed =
-            (modules.ads ? removeAdContainers(roots) : 0) +
-            (modules.overlays ? removeOverlays(roots) : 0);
+        const removed = [
+            ...(modules.ads ? removeAdContainers(roots) : []),
+            ...(modules.overlays ? removeOverlays(roots) : []),
+            ...(modules.traps ? defuseTrapsIn(roots) : [])
+        ];
 
-        if (removed > 0) {
+        if (removed.length > 0) {
             unlockScroll();
             reportBlocked(removed);
         }
-
-        announce();
     }
 
-    function requestScan({ full = false, root = null } = {}) {
+    function requestScan({ full = false, root = null, recheck = false } = {}) {
         if (disabled) {
             return;
         }
@@ -381,7 +365,13 @@
         if (full) {
             pendingFullScan = true;
         } else if (root) {
-            pendingRoots.push(root);
+            if (recheck) {
+                recheckRoots.add(root);
+            }
+
+            if (!pendingRoots.includes(root)) {
+                pendingRoots.push(root);
+            }
         }
 
         if (scanTimer) {
@@ -401,9 +391,36 @@
      * toggle reaches CSS, DOM cleanup and the window.open guard through one
      * flag.
      */
+    /**
+     * The values this script last wrote. The flags live in DOM attributes the
+     * page can also write, and a single
+     * `document.documentElement.dataset.popupBlocker = "off"` from an ad
+     * script would otherwise switch off the MAIN-world guard and style.css.
+     */
+    const flags = {
+        "data-popup-blocker": "on",
+        "data-popup-blocker-debug": "off",
+        "data-popup-blocker-modules": ""
+    };
+
+    function writeFlag(name, value) {
+        flags[name] = value;
+        document.documentElement.setAttribute(name, value);
+    }
+
+    /** Puts back any flag the page changed; our own writes already match. */
+    function reassertFlag(name) {
+        const root = document.documentElement;
+
+        if (name in flags && root.getAttribute(name) !== flags[name]) {
+            log(`page changed ${name}, restoring`);
+            root.setAttribute(name, flags[name]);
+        }
+    }
+
     function applyState(isDisabled) {
         disabled = isDisabled;
-        document.documentElement.dataset.popupBlocker = isDisabled ? "off" : "on";
+        writeFlag("data-popup-blocker", isDisabled ? "off" : "on");
 
         if (!isDisabled) {
             requestScan({ full: true });
@@ -412,16 +429,19 @@
 
     function applyDebug(isDebug) {
         debugEnabled = isDebug;
-        document.documentElement.dataset.popupBlockerDebug = isDebug ? "on" : "off";
+        writeFlag("data-popup-blocker-debug", isDebug ? "on" : "off");
     }
 
     /** Mirrored onto <html> so the MAIN-world script reads the same switches. */
     function applyModules(next) {
         modules = { ...MODULE_DEFAULTS, ...(next || {}) };
-        document.documentElement.dataset.popupBlockerModules = Object.entries(modules)
-            .filter(([, on]) => on)
-            .map(([name]) => name)
-            .join(",");
+        writeFlag(
+            "data-popup-blocker-modules",
+            Object.entries(modules)
+                .filter(([, on]) => on)
+                .map(([name]) => name)
+                .join(",")
+        );
     }
 
     async function readSettings() {
@@ -433,75 +453,338 @@
         }
     }
 
-    // Start enabled so there is no unblocked window while storage resolves.
-    applyState(false);
-    applyDebug(false);
-    applyModules(null);
+    /**
+     * Whether a clicked link is one the user can actually see and meant to
+     * follow. A click trap is the opposite: an invisible or page-sized anchor
+     * with nothing in it, laid over the content so any click lands on it.
+     */
+    // -----------------------------------------------------------------------
+    // Invisible links
+    //
+    // Once window.open is taken away, popunder scripts lay a transparent link
+    // over the player: every click "on the video" is a click on the ad. The
+    // signature is narrow - page-sized, invisible, pointing at another site -
+    // and a real link never has all three, so this runs by default.
+    // -----------------------------------------------------------------------
 
-    if (IS_TOP) {
-        send({ type: "reset", host: HOSTNAME });
+    function opacityOf(element) {
+        let opacity = 1;
+
+        for (let node = element; node instanceof Element; node = node.parentElement) {
+            const style = window.getComputedStyle(node);
+
+            if (style.visibility === "hidden" || style.display === "none") {
+                return 0;
+            }
+
+            opacity *= Number.parseFloat(style.opacity || "1");
+
+            if (opacity < 0.1) {
+                return opacity;
+            }
+        }
+
+        return opacity;
     }
 
-    readSettings().then(({ enabled, debug, modules: stored }) => {
-        applyDebug(debug === true);
-        applyModules(stored);
-        applyState(enabled === false);
-        log(`ready on ${HOSTNAME}${IS_TOP ? "" : " (subframe)"}`);
-        announce(true);
-    });
+    function alphaOf(color) {
+        if (color === "transparent") {
+            return 0;
+        }
 
-    window.setInterval(() => announce(true), ANNOUNCE_MS);
+        const match = /rgba?\(([^)]+)\)/.exec(color);
+        const parts = match ? match[1].split(/[\s,/]+/).filter(Boolean) : [];
 
-    ext?.storage?.onChanged?.addListener((changes, area) => {
-        if (area !== "local") {
+        return parts.length >= 4 ? Number.parseFloat(parts[3]) : 1;
+    }
+
+    /** Nothing in it a person could see: no legible text, no visible media. */
+    function looksEmpty(anchor) {
+        if (opacityOf(anchor) < 0.1) {
+            return true;
+        }
+
+        const style = window.getComputedStyle(anchor);
+        const legibleText =
+            anchor.textContent.trim() !== "" &&
+            alphaOf(style.color) >= 0.1 &&
+            Number.parseFloat(style.fontSize || "16") > 2;
+
+        if (legibleText) {
+            return false;
+        }
+
+        for (const media of anchor.querySelectorAll("img, svg, picture, video, canvas")) {
+            const rect = media.getBoundingClientRect();
+
+            if (rect.width > 2 && rect.height > 2 && opacityOf(media) >= 0.1) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * The link may be a zero-size inline box with a stretched child doing the
+     * covering, so the largest of the two counts.
+     */
+    function coversPage(anchor, hit = null) {
+        const rects = [anchor.getBoundingClientRect()];
+
+        if (hit && hit !== anchor) {
+            rects.push(hit.getBoundingClientRect());
+        }
+
+        if (anchor.firstElementChild) {
+            rects.push(anchor.firstElementChild.getBoundingClientRect());
+        }
+
+        return rects.some(
+            (rect) => rect.width >= window.innerWidth * 0.5 && rect.height >= window.innerHeight * 0.3
+        );
+    }
+
+    function leadsElsewhere(anchor) {
+        try {
+            const url = new URL(anchor.href, window.location.href);
+
+            if (url.protocol !== "http:" && url.protocol !== "https:") {
+                return false;
+            }
+
+            return url.hostname !== HOSTNAME && !TRUSTED_HOSTS.some((base) => url.hostname === base || url.hostname.endsWith(`.${base}`));
+        } catch {
+            return false;
+        }
+    }
+
+    function isInvisibleTrap(anchor, hit = null) {
+        return leadsElsewhere(anchor) && coversPage(anchor, hit) && looksEmpty(anchor);
+    }
+
+    /** Lets clicks fall through to whatever the link was laid over. */
+    function defuse(anchor) {
+        anchor.style.setProperty("pointer-events", "none", "important");
+        anchor.dataset.popupBlockerDefused = "";
+    }
+
+    /**
+     * Ad scripts re-arm their traps: they rewrite the link's style, which
+     * wipes our pointer-events, or swap in a fresh link a moment after the
+     * first click. So a link already defused is checked again whenever its
+     * pointer-events are no longer ours, and reported only the first time.
+     */
+    function defuseTrapsIn(roots) {
+        const found = [];
+
+        eachMatch(roots, "a[href]", (anchor) => {
+            if (!anchor.isConnected) {
+                return;
+            }
+
+            const seen = "popupBlockerDefused" in anchor.dataset;
+
+            if (seen && anchor.style.getPropertyValue("pointer-events") === "none") {
+                return;
+            }
+
+            if (!isInvisibleTrap(anchor)) {
+                return;
+            }
+
+            defuse(anchor);
+
+            if (!seen) {
+                log("defused invisible link", anchor.href);
+                found.push({ kind: "invisible link", info: anchor.href });
+            } else {
+                log("re-defused invisible link", anchor.href);
+            }
+        });
+
+        return found;
+    }
+
+    /**
+     * The click itself, for a trap laid down between two scans. Registered on
+     * window in the capture phase at document_start, so it runs before any
+     * handler the page adds.
+     */
+    function stopTrapClick(event) {
+        if (disabled || !modules.traps || !(event.target instanceof Element)) {
             return;
         }
 
-        if ("debug" in changes) {
-            applyDebug(changes.debug.newValue === true);
+        const anchor = event.target.closest("a[href]");
+
+        if (!anchor || !isInvisibleTrap(anchor, event.target)) {
+            return;
         }
 
-        if ("modules" in changes) {
-            applyModules(changes.modules.newValue);
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        defuse(anchor);
+        log("blocked click on invisible link", anchor.href);
+        reportBlocked([{ kind: "invisible link", info: anchor.href }]);
+    }
+
+    function looksIntentional(anchor) {
+        const style = window.getComputedStyle(anchor);
+
+        if (Number(style.opacity) < 0.1 || style.visibility === "hidden") {
+            return false;
         }
 
-        if ("enabled" in changes) {
-            applyState(changes.enabled.newValue === false);
+        const rect = anchor.getBoundingClientRect();
+        const coversPage = rect.width >= window.innerWidth * 0.5 && rect.height >= window.innerHeight * 0.3;
+        const hasContent =
+            anchor.textContent.trim() !== "" ||
+            anchor.querySelector("img, svg, picture, video") !== null ||
+            anchor.hasAttribute("aria-label") ||
+            anchor.hasAttribute("title");
+
+        return hasContent && !coversPage;
+    }
+
+    /**
+     * Tells the background that the user deliberately opened a link in a new
+     * tab, so that tab is not taken for a popunder and closed. Only real
+     * clicks count, and only on links that look like links.
+     */
+    function noteUserOpen(event) {
+        if (!event.isTrusted || !(event.target instanceof Element)) {
+            return;
         }
-    });
 
-    // The MAIN-world script cannot reach runtime.sendMessage, so it reports
-    // each block through a DOM event that this script forwards to the badge.
-    document.addEventListener(BLOCK_EVENT, (event) => {
-        const [kind, info = ""] = String(event.detail || "").split("|");
+        const anchor = event.target.closest("a[href]");
 
-        log(`blocked ${kind}`, info);
-        reportBlocked(1);
-    });
+        if (!anchor) {
+            return;
+        }
 
-    const observer = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-            if (mutation.type === "childList") {
-                for (const node of mutation.addedNodes) {
-                    if (node instanceof Element) {
-                        requestScan({ root: node });
-                    }
-                }
-            } else if (mutation.target instanceof Element) {
-                requestScan({ root: mutation.target });
+        const newTab =
+            anchor.target === "_blank" || event.button === 1 || event.ctrlKey || event.metaKey || event.shiftKey;
+
+        if (newTab && looksIntentional(anchor)) {
+            send({ type: "userOpen" });
+        }
+    }
+
+    function start() {
+        window.addEventListener("click", stopTrapClick, true);
+        window.addEventListener("auxclick", stopTrapClick, true);
+        document.addEventListener("click", noteUserOpen, true);
+        document.addEventListener("auxclick", noteUserOpen, true);
+
+        // Blocking starts on, so there is no unblocked window while storage resolves.
+        applyState(false);
+        applyDebug(false);
+        applyModules(null);
+
+        if (IS_TOP) {
+            send({ type: "reset", host: HOSTNAME });
+        }
+
+        readSettings().then(({ enabled, debug, modules: stored }) => {
+            applyDebug(debug === true);
+            applyModules(stored);
+            applyState(enabled === false);
+            log(`ready on ${HOSTNAME}${IS_TOP ? "" : " (subframe)"}`);
+        });
+
+        ext?.storage?.onChanged?.addListener((changes, area) => {
+            if (area !== "local") {
+                return;
             }
+
+            if ("debug" in changes) {
+                applyDebug(changes.debug.newValue === true);
+            }
+
+            if ("modules" in changes) {
+                applyModules(changes.modules.newValue);
+            }
+
+            if ("enabled" in changes) {
+                applyState(changes.enabled.newValue === false);
+            }
+        });
+
+        // The MAIN-world script cannot reach runtime.sendMessage, so it reports
+        // each block through a DOM event that this script forwards to the badge.
+        document.addEventListener(BLOCK_EVENT, (event) => {
+            const detail = String(event.detail || "");
+            const split = detail.indexOf("|");
+            const kind = split < 0 ? detail : detail.slice(0, split);
+            const info = split < 0 ? "" : detail.slice(split + 1);
+
+            log(`blocked ${kind}`, info);
+            reportBlocked([{ kind, info }]);
+        });
+
+        const observer = new MutationObserver((mutations) => {
+            for (const mutation of mutations) {
+                if (mutation.type === "childList") {
+                    for (const node of mutation.addedNodes) {
+                        if (node instanceof Element) {
+                            requestScan({ root: node });
+                        }
+                    }
+                } else if (mutation.target === document.documentElement && mutation.attributeName in flags) {
+                    reassertFlag(mutation.attributeName);
+                } else if (mutation.attributeName === "style" && mutation.target.localName === "a" && modules.traps) {
+                // A trap re-armed by rewriting its style.
+                requestScan({ root: mutation.target });
+            } else if (mutation.attributeName === "style" && !modules.overlays) {
+                    // Players rewrite inline styles many times a second; only the
+                    // overlay heuristic cares about them.
+                    continue;
+                } else if (mutation.target instanceof Element) {
+                    requestScan({ root: mutation.target, recheck: true });
+                }
+            }
+        });
+
+        observer.observe(document.documentElement, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["class", "id", "src", "href", "style", ...Object.keys(flags)]
+        });
+
+        // Popunder overlays sometimes appear on the first click without a DOM
+        // change the observer would catch; the throttle keeps this cheap.
+        document.addEventListener("click", () => requestScan({ full: true }), true);
+        window.addEventListener("load", () => requestScan({ full: true }), { once: true });
+    }
+
+    // -----------------------------------------------------------------------
+    // Start-up
+    // -----------------------------------------------------------------------
+
+    if (IS_TRUSTED) {
+        start();
+        return;
+    }
+
+    /**
+     * A frame on a host we cannot name in advance - a rotating player, or an
+     * ad frame inside one. The MAIN-world guard here treats a missing
+     * data-popup-blocker as "off", so nothing is blocked until the background
+     * confirms that this frame sits in a Filmizip tab; it then also injects
+     * style.css into this frame. A player's popunder needs a click, which
+     * comes long after this round trip.
+     */
+    (async () => {
+        try {
+            const verdict = await ext.runtime.sendMessage({ type: "frameVerdict" });
+
+            if (verdict?.active) {
+                start();
+            }
+        } catch {
+            // No background (extension reloading) - stay inert.
         }
-    });
-
-    observer.observe(document.documentElement, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ["class", "id", "src"]
-    });
-
-    // Popunder overlays sometimes appear on the first click without a DOM
-    // change the observer would catch; the throttle keeps this cheap.
-    document.addEventListener("click", () => requestScan({ full: true }), true);
-    window.addEventListener("load", () => requestScan({ full: true }), { once: true });
+    })();
 })();
