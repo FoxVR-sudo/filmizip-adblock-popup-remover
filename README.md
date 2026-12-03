@@ -28,6 +28,9 @@ Current release: `2.2.0`
   at all, inside Filmizip tabs
 - removes ad slots and full-screen ad interstitials injected at runtime
 - stops the tracker iframes that the `vidmoly.biz` player injects around the video before playback
+- closes any tab a Filmizip page opens onto another site unless you clicked
+  a visible link to it - whatever trick opened it (`window.open`, an
+  invisible link over the player, a form, ...)
 - works by itself: no setup, nothing to enable per player
 - one switch to turn it off, and a list of what was blocked on the current tab
 - badge counter showing how many items were blocked on the current tab

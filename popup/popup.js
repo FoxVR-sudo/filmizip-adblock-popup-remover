@@ -1,7 +1,7 @@
 const ext = globalThis.browser ?? globalThis.chrome;
 
 /** Must match MODULE_DEFAULTS in content.js. */
-const MODULE_DEFAULTS = { ads: true, open: true, synthetic: true, network: true, overlays: false, clicks: false };
+const MODULE_DEFAULTS = { ads: true, open: true, synthetic: true, network: true, tabs: true, overlays: false, clicks: false };
 
 /** Must match STATIC_HOSTS in background.js. */
 const STATIC_HOSTS = ["filmizip.com", "vidmoly.biz"];

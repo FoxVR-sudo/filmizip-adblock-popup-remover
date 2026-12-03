@@ -122,6 +122,7 @@
         open: true,       // window.open guard
         synthetic: true,  // anchor.click()/form.submit() to ad destinations
         network: true,    // ad network requests (enforced by the background)
+        tabs: true,       // close ad tabs opened from Filmizip (enforced by the background)
         overlays: false,  // full-screen interstitial heuristic
         clicks: false     // click traps and synthetic navigation
     };
@@ -450,7 +451,57 @@
         }
     }
 
+    /**
+     * Whether a clicked link is one the user can actually see and meant to
+     * follow. A click trap is the opposite: an invisible or page-sized anchor
+     * with nothing in it, laid over the content so any click lands on it.
+     */
+    function looksIntentional(anchor) {
+        const style = window.getComputedStyle(anchor);
+
+        if (Number(style.opacity) < 0.1 || style.visibility === "hidden") {
+            return false;
+        }
+
+        const rect = anchor.getBoundingClientRect();
+        const coversPage = rect.width >= window.innerWidth * 0.5 && rect.height >= window.innerHeight * 0.3;
+        const hasContent =
+            anchor.textContent.trim() !== "" ||
+            anchor.querySelector("img, svg, picture, video") !== null ||
+            anchor.hasAttribute("aria-label") ||
+            anchor.hasAttribute("title");
+
+        return hasContent && !coversPage;
+    }
+
+    /**
+     * Tells the background that the user deliberately opened a link in a new
+     * tab, so that tab is not taken for a popunder and closed. Only real
+     * clicks count, and only on links that look like links.
+     */
+    function noteUserOpen(event) {
+        if (!event.isTrusted || !(event.target instanceof Element)) {
+            return;
+        }
+
+        const anchor = event.target.closest("a[href]");
+
+        if (!anchor) {
+            return;
+        }
+
+        const newTab =
+            anchor.target === "_blank" || event.button === 1 || event.ctrlKey || event.metaKey || event.shiftKey;
+
+        if (newTab && looksIntentional(anchor)) {
+            send({ type: "userOpen" });
+        }
+    }
+
     function start() {
+        document.addEventListener("click", noteUserOpen, true);
+        document.addEventListener("auxclick", noteUserOpen, true);
+
         // Blocking starts on, so there is no unblocked window while storage resolves.
         applyState(false);
         applyDebug(false);

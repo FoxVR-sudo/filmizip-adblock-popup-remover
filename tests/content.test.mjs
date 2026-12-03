@@ -10,7 +10,7 @@ test("mirrors the default switches onto <html>", async () => {
     const root = win.document.documentElement;
 
     assert.equal(root.dataset.popupBlocker, "on");
-    assert.equal(root.dataset.popupBlockerModules, "ads,open,synthetic,network");
+    assert.equal(root.dataset.popupBlockerModules, "ads,open,synthetic,network,tabs");
 });
 
 test("puts back flags the page rewrites", async () => {
@@ -25,7 +25,7 @@ test("puts back flags the page rewrites", async () => {
     await tick(10);
 
     assert.equal(root.dataset.popupBlocker, "on");
-    assert.equal(root.dataset.popupBlockerModules, "ads,open,synthetic,network");
+    assert.equal(root.dataset.popupBlockerModules, "ads,open,synthetic,network,tabs");
 });
 
 test("keeps the user's own choice to switch blocking off", async () => {

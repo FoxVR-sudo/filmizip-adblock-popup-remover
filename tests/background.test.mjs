@@ -178,3 +178,63 @@ test("repeated start-up events never collide on rule ids, and old per-host scrip
     assert.equal(state.sessionRules.length, 5);
     assert.deepEqual(state.registered, []);
 });
+
+/** A new tab opened from `opener`, whose address arrives a moment later. */
+async function openTab(listeners, opener, url, id = 20) {
+    listeners.tabCreated.forEach((fn) => fn({ id, openerTabId: opener, url: "about:blank" }));
+    // The address often lands before the opener check has finished.
+    listeners.tabUpdated.forEach((fn) => fn(id, { url }));
+}
+
+test("closes a tab Filmizip opens onto another site and lists it", async () => {
+    const { api, listeners, state } = fakeBackgroundApi({ tabs: [FILMIZIP_TAB] });
+
+    startBackground(api);
+    await openTab(listeners, 7, "https://best.aliexpress.com/");
+    await waitFor(() => state.session["tab:7"]?.blocked === 1);
+
+    assert.deepEqual(state.closedTabs, [20]);
+    assert.equal(state.session["tab:7"].log[0].kind, "ad tab closed");
+    assert.equal(state.session["tab:7"].log[0].host, "best.aliexpress.com");
+});
+
+test("keeps a tab the user opened by clicking a visible link", async () => {
+    const { api, listeners, state } = fakeBackgroundApi({ tabs: [FILMIZIP_TAB] });
+
+    startBackground(api);
+    dispatch(listeners, { type: "userOpen" });
+    await openTab(listeners, 7, "https://www.imdb.com/title/tt0111161/");
+    await tick(100);
+
+    assert.deepEqual(state.closedTabs, []);
+});
+
+test("keeps Filmizip's own pages opened in a new tab", async () => {
+    const { api, listeners, state } = fakeBackgroundApi({ tabs: [FILMIZIP_TAB] });
+
+    startBackground(api);
+    await openTab(listeners, 7, "https://filmizip.com/film/2");
+    await tick(100);
+
+    assert.deepEqual(state.closedTabs, []);
+});
+
+test("never touches tabs opened from other websites", async () => {
+    const { api, listeners, state } = fakeBackgroundApi({ tabs: [FILMIZIP_TAB, OTHER_TAB] });
+
+    startBackground(api);
+    await openTab(listeners, 9, "https://best.aliexpress.com/");
+    await tick(100);
+
+    assert.deepEqual(state.closedTabs, []);
+});
+
+test("leaves new tabs alone when the switch is off", async () => {
+    const { api, listeners, state } = fakeBackgroundApi({ tabs: [FILMIZIP_TAB], local: { modules: { tabs: false } } });
+
+    startBackground(api);
+    await openTab(listeners, 7, "https://best.aliexpress.com/");
+    await tick(100);
+
+    assert.deepEqual(state.closedTabs, []);
+});

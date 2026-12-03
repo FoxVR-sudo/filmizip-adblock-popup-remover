@@ -268,6 +268,7 @@ ext.storage.onChanged.addListener((changes, area) => {
 
 function onTabUpdated(tabId, changeInfo) {
     if (changeInfo.url !== undefined) {
+        judgeNewTab(tabId, changeInfo.url);
         scheduleTabRules();
     }
 }
@@ -286,6 +287,128 @@ ext.tabs.onRemoved.addListener((tabId) => {
 });
 
 syncAll();
+
+// ---------------------------------------------------------------------------
+// Ad tabs
+//
+// The guard in the page has to recognise each way of opening a tab -
+// window.open, an invisible link laid over the player, a form, the next trick.
+// This catches all of them at once, after the fact: a tab that a Filmizip tab
+// opens onto another site, without the user having clicked a visible link,
+// is a popunder, and it is closed as soon as its address is known.
+// ---------------------------------------------------------------------------
+
+/** How long a new tab is watched for its first real address. */
+const NEW_TAB_WATCH_MS = 10000;
+
+/** How long a deliberate click on a visible link vouches for a new tab. */
+const USER_OPEN_MS = 3000;
+
+/** newTabId -> { opener, created } */
+const watchedTabs = new Map();
+
+/** openerTabId -> time of the user's last deliberate new-tab click */
+const userOpens = new Map();
+
+async function closeAdTabsOn() {
+    const { enabled, modules } = await ext.storage.local.get(["enabled", "modules"]);
+
+    return enabled !== false && modules?.tabs !== false;
+}
+
+async function isProtectedTab(tabId) {
+    try {
+        const tab = await ext.tabs.get(tabId);
+
+        return isCovered(hostOf(tab.url || ""));
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * The tab is watched from the moment it exists. Whether its opener is a
+ * Filmizip tab takes a couple of async calls, and the new tab's address can
+ * arrive before they finish; an address that comes in meanwhile is held and
+ * judged once the check is done.
+ */
+async function onTabCreated(tab) {
+    if (tab.openerTabId === undefined) {
+        return;
+    }
+
+    const entry = { opener: tab.openerTabId, created: Date.now(), checked: false, heldUrl: "" };
+
+    watchedTabs.set(tab.id, entry);
+
+    if (!(await isProtectedTab(tab.openerTabId)) || !(await closeAdTabsOn())) {
+        watchedTabs.delete(tab.id);
+        return;
+    }
+
+    entry.checked = true;
+    judgeNewTab(tab.id, entry.heldUrl || tab.pendingUrl || tab.url || "");
+}
+
+/**
+ * Decides on the first http(s) address a watched tab gets. Only the first:
+ * once the user is reading the new tab, where they go next is their business.
+ */
+function judgeNewTab(tabId, url) {
+    const entry = watchedTabs.get(tabId);
+
+    if (!entry) {
+        return;
+    }
+
+    if (!entry.checked) {
+        if (!/^https?:/i.test(entry.heldUrl)) {
+            entry.heldUrl = url || entry.heldUrl;
+        }
+        return;
+    }
+
+    if (Date.now() - entry.created > NEW_TAB_WATCH_MS) {
+        watchedTabs.delete(tabId);
+        return;
+    }
+
+    // about:blank first, real address later - keep waiting.
+    if (!/^https?:/i.test(url)) {
+        return;
+    }
+
+    watchedTabs.delete(tabId);
+
+    const host = hostOf(url);
+
+    if (isCovered(host)) {
+        return;
+    }
+
+    const vouched = Date.now() - (userOpens.get(entry.opener) || 0) < USER_OPEN_MS;
+
+    if (vouched) {
+        userOpens.delete(entry.opener);
+        return;
+    }
+
+    ext.tabs.remove(tabId).catch(() => {});
+
+    updateTab(entry.opener, (state) => {
+        state.blocked += 1;
+        state.log = [{ time: Date.now(), host, kind: "ad tab closed", info: url.slice(0, 160) }, ...state.log].slice(0, LOG_LIMIT);
+    }).then((state) => state && renderBadge(entry.opener, state));
+}
+
+ext.tabs.onCreated.addListener((tab) => {
+    onTabCreated(tab).catch(() => {});
+});
+
+ext.tabs.onRemoved.addListener((tabId) => {
+    watchedTabs.delete(tabId);
+    userOpens.delete(tabId);
+});
 
 // ---------------------------------------------------------------------------
 // Messages
@@ -338,7 +461,9 @@ ext.runtime.onMessage.addListener((message, sender) => {
         return undefined;
     }
 
-    if (message.type === "reset") {
+    if (message.type === "userOpen") {
+        userOpens.set(tabId, Date.now());
+    } else if (message.type === "reset") {
         updateTab(tabId, (state) => {
             Object.assign(state, emptyState(), { host: message.host || "" });
         }).then((state) => state && renderBadge(tabId, state));

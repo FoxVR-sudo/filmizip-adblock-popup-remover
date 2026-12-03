@@ -128,7 +128,7 @@ export function loadContentScriptInFrame(verdict) {
  */
 export function fakeBackgroundApi({ session = {}, local = {}, tabs = [], legacyScripts = [] } = {}) {
     const jitter = () => tick(Math.random() * 5);
-    const listeners = { message: [], installed: [], storage: [], tabUpdated: [], tabRemoved: [] };
+    const listeners = { message: [], installed: [], storage: [], tabUpdated: [], tabRemoved: [], tabCreated: [] };
     const state = {
         session,
         local,
@@ -139,7 +139,8 @@ export function fakeBackgroundApi({ session = {}, local = {}, tabs = [], legacyS
         sessionRules: [],
         ruleUpdates: 0,
         sessionUpdates: 0,
-        insertedCss: []
+        insertedCss: [],
+        closedTabs: []
     };
 
     function patternMatches(pattern, url) {
@@ -234,6 +235,21 @@ export function fakeBackgroundApi({ session = {}, local = {}, tabs = [], legacyS
                 await jitter();
                 return state.tabs.filter((tab) => patterns.some((pattern) => patternMatches(pattern, tab.url)));
             },
+            async get(tabId) {
+                await jitter();
+
+                const tab = state.tabs.find((candidate) => candidate.id === tabId);
+
+                if (!tab) {
+                    throw new Error(`No tab ${tabId}`);
+                }
+
+                return { ...tab };
+            },
+            async remove(tabId) {
+                state.closedTabs.push(tabId);
+            },
+            onCreated: { addListener: (fn) => listeners.tabCreated.push(fn) },
             onUpdated: { addListener: (fn) => listeners.tabUpdated.push(fn) },
             onRemoved: { addListener: (fn) => listeners.tabRemoved.push(fn) }
         }
