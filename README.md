@@ -11,15 +11,19 @@ always points at the current build and is safe to share.
 
 Browser extension for Firefox, Chrome, Edge and other Chromium-based browsers.
 
-Current release: `2.1.0`
+Current release: `2.2.0`
 
 ## What it does
 
 - blocks popunder windows opened through `window.open` on `filmizip.com`
 - blocks click traps: invisible new-tab anchors laid over the page, and links
   carrying affiliate click ids
-- blocks synthetic navigation via `anchor.click()` and `form.submit()`, the
-  paths a popunder falls back to once `window.open` is taken away
+- guards `window.open` in every same-origin frame and the legacy
+  three-argument `document.open`, so a popunder cannot fetch a clean
+  `window.open` from a freshly inserted `about:blank` iframe
+- blocks synthetic navigation to ad and affiliate URLs via `anchor.click()`
+  and `form.submit()`, the paths a popunder falls back to once `window.open`
+  is taken away (on by default, its own switch)
 - removes ad slots and full-screen ad interstitials injected at runtime
 - stops the tracker iframes that the `vidmoly.biz` player injects around the video before playback
 - toolbar toggle to turn blocking off when a page misbehaves
@@ -65,7 +69,8 @@ The toolbar toggle writes `enabled` to `storage.local`. The content script
 mirrors it onto `<html data-popup-blocker="on|off">`, which `style.css` and the
 MAIN-world script both read - one flag reaching CSS, DOM cleanup and the
 `window.open` guard. Blocking is the default, so nothing flashes while storage
-resolves.
+resolves. The page can write that attribute too, so the content script watches
+it and puts back any value it did not set itself.
 
 ## Diagnosing whether it worked
 
@@ -94,8 +99,10 @@ granted explicitly by the user from the popup and can be revoked there or from
 `about:addons`.
 
 The host list shown in the popup comes from reading the `src` attribute of
-iframes on the page - an attribute read, not cross-origin access - and is kept
-in memory per tab, never stored or sent anywhere.
+iframes on the page - an attribute read, not cross-origin access. It is kept
+per tab in `storage.session`, which lives in memory, is never written to disk,
+is cleared when the tab closes or the browser exits, and is never sent
+anywhere.
 
 ## Development
 

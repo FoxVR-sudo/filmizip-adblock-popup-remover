@@ -67,7 +67,6 @@
 
     const SCAN_THROTTLE_MS = 200;
     const FRAME_REPORT_MS = 2000;
-    const ANNOUNCE_MS = 5000;
 
     /** Reported by the MAIN-world script; detail is "kind|info" (Xray-safe string). */
     const BLOCK_EVENT = "popup-blocker:blocked";
@@ -84,6 +83,7 @@
     const MODULE_DEFAULTS = {
         ads: true,        // exact ad-container selectors
         open: true,       // window.open guard
+        synthetic: true,  // anchor.click()/form.submit() to ad destinations
         overlays: false,  // full-screen interstitial heuristic
         clicks: false     // click traps and synthetic navigation
     };
@@ -98,6 +98,14 @@
      * only elements that are actually fixed/sticky stay eligible for re-checks.
      */
     const settled = new WeakSet();
+
+    /**
+     * Roots whose own attributes changed. An interstitial usually sits in the
+     * DOM from the start and only becomes fixed when a class is added, so an
+     * element that was settled earlier must be measured again - together with
+     * its subtree, since a parent's class often drives the child's position.
+     */
+    const recheckRoots = new WeakSet();
 
     // -----------------------------------------------------------------------
     // Reporting
@@ -192,23 +200,39 @@
     }
 
     let lastAnnounce = 0;
+    let lastReport = "";
+    let announceTimer = 0;
 
     /**
-     * Tells the background which frame this is and what it embeds.
+     * Tells the background which frame this is and what it embeds - but only
+     * when that changed. The background keeps the result in storage.session,
+     * so it survives the event page being unloaded and needs no periodic
+     * refresh; the popup asks for a fresh report when it opens, which is what
+     * catches a frame that was measured before it had been laid out.
      *
-     * Repeated on a timer rather than sent once: the background is an event
-     * page, so Firefox unloads it when idle and its per-tab map goes with it.
-     * Without re-announcing, the popup shows every frame as inactive a minute
-     * after the page loaded, which is exactly when it gets opened.
+     * Throttled with a trailing call, so a change that lands inside the
+     * throttle window is still reported once the window ends.
      */
     function announce(force = false) {
-        if (!force && performance.now() - lastAnnounce < FRAME_REPORT_MS) {
+        const wait = FRAME_REPORT_MS - (performance.now() - lastAnnounce);
+
+        if (!force && wait > 0) {
+            announceTimer ||= window.setTimeout(() => {
+                announceTimer = 0;
+                announce();
+            }, wait);
+            return;
+        }
+
+        const frames = collectFrames();
+        const report = JSON.stringify([HOSTNAME, IS_TOP, frames]);
+
+        if (!force && report === lastReport) {
             return;
         }
 
         lastAnnounce = performance.now();
-
-        const frames = collectFrames();
+        lastReport = report;
 
         if (frames.length > 0) {
             log("frames detected", frames.map(({ host, major }) => `${host}${major ? " (player)" : ""}`).join(", "));
@@ -304,6 +328,9 @@
 
         for (const root of roots) {
             const candidates = [];
+            const recheck = recheckRoots.has(root);
+
+            recheckRoots.delete(root);
 
             if (root instanceof HTMLElement) {
                 candidates.push(root);
@@ -314,7 +341,7 @@
             }
 
             for (const node of candidates) {
-                if (!(node instanceof HTMLElement) || !node.isConnected || settled.has(node)) {
+                if (!(node instanceof HTMLElement) || !node.isConnected || (!recheck && settled.has(node))) {
                     continue;
                 }
 
@@ -373,7 +400,7 @@
         announce();
     }
 
-    function requestScan({ full = false, root = null } = {}) {
+    function requestScan({ full = false, root = null, recheck = false } = {}) {
         if (disabled) {
             return;
         }
@@ -381,7 +408,13 @@
         if (full) {
             pendingFullScan = true;
         } else if (root) {
-            pendingRoots.push(root);
+            if (recheck) {
+                recheckRoots.add(root);
+            }
+
+            if (!pendingRoots.includes(root)) {
+                pendingRoots.push(root);
+            }
         }
 
         if (scanTimer) {
@@ -401,9 +434,36 @@
      * toggle reaches CSS, DOM cleanup and the window.open guard through one
      * flag.
      */
+    /**
+     * The values this script last wrote. The flags live in DOM attributes the
+     * page can also write, and a single
+     * `document.documentElement.dataset.popupBlocker = "off"` from an ad
+     * script would otherwise switch off the MAIN-world guard and style.css.
+     */
+    const flags = {
+        "data-popup-blocker": "on",
+        "data-popup-blocker-debug": "off",
+        "data-popup-blocker-modules": ""
+    };
+
+    function writeFlag(name, value) {
+        flags[name] = value;
+        document.documentElement.setAttribute(name, value);
+    }
+
+    /** Puts back any flag the page changed; our own writes already match. */
+    function reassertFlag(name) {
+        const root = document.documentElement;
+
+        if (name in flags && root.getAttribute(name) !== flags[name]) {
+            log(`page changed ${name}, restoring`);
+            root.setAttribute(name, flags[name]);
+        }
+    }
+
     function applyState(isDisabled) {
         disabled = isDisabled;
-        document.documentElement.dataset.popupBlocker = isDisabled ? "off" : "on";
+        writeFlag("data-popup-blocker", isDisabled ? "off" : "on");
 
         if (!isDisabled) {
             requestScan({ full: true });
@@ -412,16 +472,19 @@
 
     function applyDebug(isDebug) {
         debugEnabled = isDebug;
-        document.documentElement.dataset.popupBlockerDebug = isDebug ? "on" : "off";
+        writeFlag("data-popup-blocker-debug", isDebug ? "on" : "off");
     }
 
     /** Mirrored onto <html> so the MAIN-world script reads the same switches. */
     function applyModules(next) {
         modules = { ...MODULE_DEFAULTS, ...(next || {}) };
-        document.documentElement.dataset.popupBlockerModules = Object.entries(modules)
-            .filter(([, on]) => on)
-            .map(([name]) => name)
-            .join(",");
+        writeFlag(
+            "data-popup-blocker-modules",
+            Object.entries(modules)
+                .filter(([, on]) => on)
+                .map(([name]) => name)
+                .join(",")
+        );
     }
 
     async function readSettings() {
@@ -450,7 +513,14 @@
         announce(true);
     });
 
-    window.setInterval(() => announce(true), ANNOUNCE_MS);
+    // The popup asks every frame of the tab for a fresh report when it opens.
+    ext?.runtime?.onMessage?.addListener((message) => {
+        if (message?.type === "announceNow") {
+            announce(true);
+        }
+
+        return undefined;
+    });
 
     ext?.storage?.onChanged?.addListener((changes, area) => {
         if (area !== "local") {
@@ -487,8 +557,14 @@
                         requestScan({ root: node });
                     }
                 }
+            } else if (mutation.target === document.documentElement && mutation.attributeName in flags) {
+                reassertFlag(mutation.attributeName);
+            } else if (mutation.attributeName === "style" && !modules.overlays) {
+                // Players rewrite inline styles many times a second; only the
+                // overlay heuristic cares about them.
+                continue;
             } else if (mutation.target instanceof Element) {
-                requestScan({ root: mutation.target });
+                requestScan({ root: mutation.target, recheck: true });
             }
         }
     });
@@ -497,7 +573,7 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["class", "id", "src"]
+        attributeFilter: ["class", "id", "src", "style", ...Object.keys(flags)]
     });
 
     // Popunder overlays sometimes appear on the first click without a DOM

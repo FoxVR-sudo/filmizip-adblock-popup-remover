@@ -31,7 +31,7 @@
      * document_start, possibly before the content script has written the
      * attribute, and the user can flip a switch while the page is open.
      */
-    const MODULE_FALLBACK = "ads,open";
+    const MODULE_FALLBACK = "ads,open,synthetic";
 
     function hasModule(name) {
         const value = document.documentElement?.dataset.popupBlockerModules ?? MODULE_FALLBACK;
@@ -163,8 +163,8 @@
         return nativeOpen.call(window, url, target, features);
     }
 
-    try {
-        Object.defineProperty(window, "open", {
+    function defineOpen(win) {
+        Object.defineProperty(win, "open", {
             configurable: true,
             enumerable: true,
             get() {
@@ -177,8 +177,153 @@
                 return true;
             }
         });
+    }
+
+    try {
+        defineOpen(window);
     } catch {
         window.open = guardedOpen;
+    }
+
+    // ---------------------------------------------------------------------
+    // Other realms
+    //
+    // Guarding this window's open is not enough: every same-origin frame
+    // carries a pristine one. The standard popunder fallback is
+    //
+    //     document.body.appendChild(iframe); iframe.contentWindow.open(ad);
+    //
+    // and the frame is used synchronously, long before any content script
+    // could be injected into it. So each same-origin frame realm gets the
+    // same guard the moment the page can first reach it: when it is
+    // inserted, and whenever contentWindow / contentDocument is read.
+    // ---------------------------------------------------------------------
+
+    /**
+     * Prototype objects belong to one inner window, so a frame that navigates
+     * gets fresh ones and is guarded again. The WindowProxy itself cannot be
+     * the key - it stays the same object across navigations.
+     */
+    const guardedProtos = new WeakSet();
+
+    const FRAME_TAGS = new Set(["iframe", "frame", "object"]);
+
+    function guardFramesIn(node) {
+        if (!node || (node.nodeType !== 1 && node.nodeType !== 11)) {
+            return;
+        }
+
+        if (FRAME_TAGS.has(node.localName)) {
+            guardRealm(node.contentWindow);
+        }
+
+        if (node.firstElementChild) {
+            for (const frame of node.querySelectorAll("iframe, frame, object")) {
+                guardRealm(frame.contentWindow);
+            }
+        }
+    }
+
+    function wrapGetter(proto, prop, after) {
+        const descriptor = Object.getOwnPropertyDescriptor(proto, prop);
+
+        if (!descriptor?.get) {
+            return;
+        }
+
+        const nativeGet = descriptor.get;
+
+        Object.defineProperty(proto, prop, {
+            ...descriptor,
+            get() {
+                const value = nativeGet.call(this);
+                after(value);
+                return value;
+            }
+        });
+    }
+
+    /**
+     * Wraps the DOM insertion methods so a frame is guarded the instant it
+     * exists, which also covers window.frames[n] - that path never reads
+     * contentWindow. On vidmoly the same hook stops tracker iframes before
+     * they load.
+     */
+    function wrapInsertion(proto, name, nodeArgs) {
+        const native = proto[name];
+
+        if (typeof native !== "function") {
+            return;
+        }
+
+        proto[name] = function insertionPatched(...args) {
+            const nodes = nodeArgs === "all" ? args : args.slice(0, 1);
+
+            nodes.forEach(neutralize);
+
+            const result = native.apply(this, args);
+
+            nodes.forEach(guardFramesIn);
+            return result;
+        };
+    }
+
+    /**
+     * Legacy three-argument document.open(url, name, features) runs the
+     * window-open steps internally and never touches window.open.
+     */
+    function wrapDocumentOpen(proto) {
+        const nativeDocOpen = proto.open;
+
+        proto.open = function documentOpenPatched(...args) {
+            if (args.length >= 3) {
+                return guardedOpen(args[0], args[1], args[2]);
+            }
+
+            return nativeDocOpen.apply(this, args);
+        };
+    }
+
+    function guardRealm(win) {
+        try {
+            if (!win) {
+                return;
+            }
+
+            if (win.open !== guardedOpen) {
+                defineOpen(win);
+            }
+
+            const docProto = win.Document.prototype;
+
+            if (guardedProtos.has(docProto)) {
+                return;
+            }
+
+            guardedProtos.add(docProto);
+            wrapDocumentOpen(docProto);
+            wrapSynthetic(win);
+
+            for (const ctor of [win.HTMLIFrameElement, win.HTMLFrameElement, win.HTMLObjectElement]) {
+                if (!ctor) {
+                    continue;
+                }
+
+                wrapGetter(ctor.prototype, "contentWindow", guardRealm);
+                wrapGetter(ctor.prototype, "contentDocument", (doc) => guardRealm(doc?.defaultView));
+            }
+
+            wrapInsertion(win.Node.prototype, "appendChild", "first");
+            wrapInsertion(win.Node.prototype, "insertBefore", "first");
+            wrapInsertion(win.Node.prototype, "replaceChild", "first");
+
+            for (const name of ["append", "prepend", "before", "after", "replaceWith"]) {
+                wrapInsertion(win.Element.prototype, name, "all");
+            }
+        } catch {
+            // Cross-origin frame: its window.open is not reachable from here,
+            // so it is not a way around the guard either.
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -355,52 +500,57 @@
     // ---------------------------------------------------------------------
     // Synthetic navigation
     //
-    // A capture-phase click listener never sees anchor.click() or
-    // form.submit(), because neither dispatches a trusted event the guard
-    // above can cancel. These are the paths a popunder uses once window.open
-    // is taken away from it.
+    // anchor.click() and form.submit() are the paths a popunder uses once
+    // window.open is taken away from it. form.submit() fires no event at
+    // all, and while anchor.click() does dispatch an (untrusted) click, the
+    // click guard above is a heuristic module that defaults to off. These
+    // patches only refuse ad and affiliate destinations, so they are safe
+    // to run by default under their own "synthetic" switch.
     // ---------------------------------------------------------------------
 
-    const nativeAnchorClick = HTMLAnchorElement.prototype.click;
+    function wrapSynthetic(win) {
+        const anchorProto = win.HTMLAnchorElement.prototype;
+        const nativeAnchorClick = anchorProto.click;
 
-    HTMLAnchorElement.prototype.click = function anchorClickPatched(...args) {
-        const href = this.getAttribute("href") || "";
+        anchorProto.click = function anchorClickPatched(...args) {
+            const href = this.getAttribute("href") || "";
 
-        if (isActive("clicks") && shouldBlockSynthetic(href)) {
-            reportBlocked("synthetic anchor click", href.slice(0, 120));
-            return undefined;
-        }
+            if (isActive("synthetic") && shouldBlockSynthetic(href)) {
+                reportBlocked("synthetic anchor click", href.slice(0, 120));
+                return undefined;
+            }
 
-        return nativeAnchorClick.apply(this, args);
-    };
+            return nativeAnchorClick.apply(this, args);
+        };
 
-    const nativeFormSubmit = HTMLFormElement.prototype.submit;
+        const formProto = win.HTMLFormElement.prototype;
+        const nativeFormSubmit = formProto.submit;
 
-    HTMLFormElement.prototype.submit = function formSubmitPatched(...args) {
-        const action = this.getAttribute("action") || "";
+        formProto.submit = function formSubmitPatched(...args) {
+            const action = this.getAttribute("action") || "";
 
-        if (isActive("clicks") && shouldBlockSynthetic(action)) {
-            reportBlocked("form popunder", action.slice(0, 120));
-            return undefined;
-        }
+            if (isActive("synthetic") && shouldBlockSynthetic(action)) {
+                reportBlocked("form popunder", action.slice(0, 120));
+                return undefined;
+            }
 
-        return nativeFormSubmit.apply(this, args);
-    };
+            return nativeFormSubmit.apply(this, args);
+        };
+    }
 
     // ---------------------------------------------------------------------
     // Injected tracker iframes (vidmoly)
     // ---------------------------------------------------------------------
 
-    if (!IS_VIDMOLY) {
-        return;
-    }
-
     /**
      * Keeps the node in the DOM - page code often reads back what it just
      * inserted - but stops it from loading and from receiving clicks.
+     *
+     * Tag checks rather than instanceof: the node may come from another
+     * realm, whose HTMLIFrameElement is a different constructor.
      */
     function neutralize(node) {
-        if (!isActive("ads") || !(node instanceof HTMLIFrameElement)) {
+        if (!IS_VIDMOLY || node?.localName !== "iframe" || !isActive("ads")) {
             return;
         }
 
@@ -424,16 +574,7 @@
         node.style.setProperty("pointer-events", "none", "important");
     }
 
-    const nativeAppendChild = Node.prototype.appendChild;
-    const nativeInsertBefore = Node.prototype.insertBefore;
-
-    Node.prototype.appendChild = function appendChildPatched(node) {
-        neutralize(node);
-        return nativeAppendChild.call(this, node);
-    };
-
-    Node.prototype.insertBefore = function insertBeforePatched(node, child) {
-        neutralize(node);
-        return nativeInsertBefore.call(this, node, child);
-    };
+    // Installs the frame, document.open and insertion guards on this realm;
+    // child realms are guarded as the page reaches them.
+    guardRealm(window);
 })();

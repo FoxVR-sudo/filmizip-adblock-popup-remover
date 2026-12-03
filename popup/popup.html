@@ -45,6 +45,12 @@
     <p class="note">Guards <code>window.open</code>. Safe.</p>
 
     <label class="toggle">
+        <input type="checkbox" id="mod-synthetic">
+        <span>Scripted ad links</span>
+    </label>
+    <p class="note">Stops scripts opening ad or affiliate links via <code>link.click()</code> or form submit. Safe.</p>
+
+    <label class="toggle">
         <input type="checkbox" id="mod-overlays">
         <span>Full-screen overlays</span>
     </label>
@@ -54,7 +60,7 @@
         <input type="checkbox" id="mod-clicks">
         <span>Click traps</span>
     </label>
-    <p class="note">Intercepts clicks and link navigation. Can break buttons.</p>
+    <p class="note">Intercepts real clicks on invisible full-page links. Can break buttons.</p>
 
     <p class="hint">
         If a page stops working, switch these off one at a time and reload to

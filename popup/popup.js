@@ -1,7 +1,7 @@
 const ext = globalThis.browser ?? globalThis.chrome;
 
 /** Must match MODULE_DEFAULTS in content.js. */
-const MODULE_DEFAULTS = { ads: true, open: true, overlays: false, clicks: false };
+const MODULE_DEFAULTS = { ads: true, open: true, synthetic: true, overlays: false, clicks: false };
 
 const HINT_ON = "Active on filmizip.com and its embeds. The badge counts blocked items on the current tab.";
 const HINT_OFF = "Disabled. Reload open tabs to restore removed elements.";
@@ -250,4 +250,40 @@ debugBox.addEventListener("change", () => {
     ext.storage.local.set({ debug: debugBox.checked });
 });
 
+/**
+ * The background stores each tab's frames in storage.session, so the popup
+ * re-renders whenever that entry changes - including right after the fresh
+ * reports requested below arrive. Coalesced, because every frame of the tab
+ * answers separately.
+ */
+let refreshTimer = 0;
+
+function scheduleRefresh() {
+    window.clearTimeout(refreshTimer);
+    refreshTimer = window.setTimeout(refresh, 100);
+}
+
+async function watchTab() {
+    const tabId = await activeTabId();
+
+    if (tabId === undefined) {
+        return;
+    }
+
+    ext.storage.onChanged.addListener((changes, area) => {
+        if (area === "session" && `tab:${tabId}` in changes) {
+            scheduleRefresh();
+        }
+    });
+
+    // Frames report only on change, and a player measured before its layout
+    // settled reads as a widget; a fresh report fixes that while we watch.
+    try {
+        await ext.tabs.sendMessage(tabId, { type: "announceNow" });
+    } catch {
+        // No content script in this tab (not a supported site).
+    }
+}
+
 refresh();
+watchTab();

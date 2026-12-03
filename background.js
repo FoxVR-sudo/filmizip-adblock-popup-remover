@@ -10,6 +10,12 @@
  * match list in the manifest goes stale within weeks. Instead the manifest
  * ships with no broad host access at all and the user grants a player host
  * from the popup when they meet it.
+ *
+ * Per-tab state lives in storage.session, not in memory. This is an event
+ * page: Firefox unloads it when idle, and an in-memory map would lose the
+ * frame list and restart the badge count from zero. Keeping the state outside
+ * the page is also what lets the content scripts report only on change
+ * instead of re-announcing on a timer, which kept the page awake for good.
  */
 
 const ext = globalThis.browser ?? globalThis.chrome;
@@ -17,22 +23,17 @@ const ext = globalThis.browser ?? globalThis.chrome;
 /** Hosts already covered by the static content_scripts in the manifest. */
 const STATIC_HOSTS = ["filmizip.com", "vidmoly.biz"];
 
+/**
+ * Firefox reports the manifest's content_script matches from
+ * permissions.getAll() alongside real grants. Registering dynamic scripts on
+ * them would inject everything into filmizip.com a second time.
+ */
+const MANIFEST_ORIGINS = new Set(
+    (ext.runtime.getManifest().content_scripts || []).flatMap((script) => script.matches || [])
+);
+
 const ISOLATED_ID = "dynamic-isolated";
 const MAIN_ID = "dynamic-main";
-
-/** tabId -> { host, frames: Map<host, major>, active: Set<string>, blocked: number } */
-const tabs = new Map();
-
-function stateFor(tabId) {
-    let state = tabs.get(tabId);
-
-    if (!state) {
-        state = { host: "", frames: new Map(), active: new Set(), blocked: 0 };
-        tabs.set(tabId, state);
-    }
-
-    return state;
-}
 
 function isCovered(host) {
     return STATIC_HOSTS.some((base) => host === base || host.endsWith(`.${base}`));
@@ -43,12 +44,61 @@ function originFor(host) {
 }
 
 // ---------------------------------------------------------------------------
+// Tab state
+// ---------------------------------------------------------------------------
+
+/** Stored shape: { host, frames: { [host]: major }, active: string[], blocked } */
+function emptyState() {
+    return { host: "", frames: {}, active: [], blocked: 0 };
+}
+
+function keyFor(tabId) {
+    return `tab:${tabId}`;
+}
+
+async function readTab(tabId) {
+    const key = keyFor(tabId);
+    const { [key]: stored } = await ext.storage.session.get(key);
+
+    return { ...emptyState(), ...stored };
+}
+
+/**
+ * Every frame of a tab reports independently, so two messages can arrive
+ * together. Read-modify-write without a queue would let one overwrite the
+ * other; per-tab chaining keeps them in arrival order.
+ */
+const queues = new Map();
+
+function updateTab(tabId, change) {
+    const previous = queues.get(tabId) || Promise.resolve();
+
+    const next = previous.then(async () => {
+        const state = await readTab(tabId);
+
+        change(state);
+        await ext.storage.session.set({ [keyFor(tabId)]: state });
+        return state;
+    });
+
+    // A failed write must not wedge every later update for this tab.
+    const settled = next.catch(() => null);
+
+    queues.set(tabId, settled);
+    settled.then(() => {
+        if (queues.get(tabId) === settled) {
+            queues.delete(tabId);
+        }
+    });
+
+    return settled;
+}
+
+// ---------------------------------------------------------------------------
 // Badge
 // ---------------------------------------------------------------------------
 
-function renderBadge(tabId) {
-    const { blocked } = stateFor(tabId);
-
+function renderBadge(tabId, { blocked }) {
     ext.action.setBadgeText({ tabId, text: blocked > 0 ? String(blocked) : "" });
     ext.action.setBadgeBackgroundColor({ tabId, color: "#c0392b" });
 }
@@ -62,7 +112,9 @@ async function grantedOrigins() {
 
     // "*://*/*" is only ever the optional declaration, never something we ask
     // for as a whole; registering it would defeat the point of this design.
-    return origins.filter((origin) => origin !== "*://*/*" && origin !== "<all_urls>");
+    return origins.filter(
+        (origin) => origin !== "*://*/*" && origin !== "<all_urls>" && !MANIFEST_ORIGINS.has(origin)
+    );
 }
 
 /**
@@ -70,7 +122,7 @@ async function grantedOrigins() {
  * id throws, and registrations persist across restarts, so the previous set is
  * always removed first.
  */
-async function syncDynamicScripts() {
+async function rebuildDynamicScripts() {
     try {
         const existing = await ext.scripting.getRegisteredContentScripts({ ids: [ISOLATED_ID, MAIN_ID] });
 
@@ -109,6 +161,22 @@ async function syncDynamicScripts() {
     ]);
 }
 
+/**
+ * On install the top-level call and onInstalled both fire, and "enable all"
+ * grants several hosts in a row. Run concurrently, two rebuilds both
+ * unregister and then both register the same ids, and the second one throws.
+ * Chaining them makes each rebuild see the previous one's result.
+ */
+let syncChain = Promise.resolve();
+
+function syncDynamicScripts() {
+    syncChain = syncChain
+        .then(rebuildDynamicScripts)
+        .catch((error) => console.error("[popup-blocker] content script registration failed", error));
+
+    return syncChain;
+}
+
 ext.permissions.onAdded.addListener(syncDynamicScripts);
 ext.permissions.onRemoved.addListener(syncDynamicScripts);
 ext.runtime.onInstalled.addListener(syncDynamicScripts);
@@ -121,8 +189,9 @@ syncDynamicScripts();
 // ---------------------------------------------------------------------------
 
 async function describeTab(tabId) {
-    const state = stateFor(tabId);
-    const entries = new Map(state.frames);
+    const state = await readTab(tabId);
+    const entries = new Map(Object.entries(state.frames));
+    const active = new Set(state.active);
 
     if (state.host) {
         entries.set(state.host, true);
@@ -136,7 +205,7 @@ async function describeTab(tabId) {
             major,
             covered: isCovered(host),
             granted: await ext.permissions.contains({ origins: [originFor(host)] }),
-            active: state.active.has(host),
+            active: active.has(host),
             page: host === state.host
         });
     }
@@ -168,35 +237,33 @@ ext.runtime.onMessage.addListener((message, sender) => {
         return undefined;
     }
 
-    const state = stateFor(tabId);
-
     if (message.type === "reset") {
-        state.blocked = 0;
-        state.frames.clear();
-        state.active.clear();
-        state.host = message.host || "";
+        updateTab(tabId, (state) => {
+            Object.assign(state, emptyState(), { host: message.host || "" });
+        }).then((state) => state && renderBadge(tabId, state));
     } else if (message.type === "blocked") {
-        state.blocked += Number(message.count) || 1;
+        updateTab(tabId, (state) => {
+            state.blocked += Number(message.count) || 1;
+        }).then((state) => state && renderBadge(tabId, state));
     } else if (message.type === "announce") {
-        // Rebuilds everything except the block count, so a restarted event page
-        // recovers within one announce interval.
-        state.active.add(message.host);
+        updateTab(tabId, (state) => {
+            if (!state.active.includes(message.host)) {
+                state.active.push(message.host);
+            }
 
-        if (message.top) {
-            state.host = message.host;
-        }
+            if (message.top) {
+                state.host = message.host;
+            }
 
-        for (const { host, major } of message.frames || []) {
-            state.frames.set(host, state.frames.get(host) || major);
-        }
-
-        return undefined;
-    } else {
-        return undefined;
+            for (const { host, major } of message.frames || []) {
+                state.frames[host] = state.frames[host] || major;
+            }
+        });
     }
 
-    renderBadge(tabId);
     return undefined;
 });
 
-ext.tabs.onRemoved.addListener((tabId) => tabs.delete(tabId));
+ext.tabs.onRemoved.addListener((tabId) => {
+    ext.storage.session.remove(keyFor(tabId)).catch(() => {});
+});
