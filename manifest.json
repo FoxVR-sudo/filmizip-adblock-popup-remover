@@ -11,7 +11,7 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "permissions": ["storage", "scripting"],
+  "permissions": ["storage", "scripting", "declarativeNetRequest"],
   "optional_host_permissions": ["*://*/*"],
   "background": {
     "scripts": ["background.js"]

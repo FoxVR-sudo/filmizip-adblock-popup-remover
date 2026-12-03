@@ -117,6 +117,92 @@ async function grantedOrigins() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Network blocking
+//
+// The MAIN-world guard can only disarm an ad script after it has been fetched
+// and has started running. These rules stop the known networks from loading
+// at all, and the guard stays as the second line for everything not listed.
+//
+// The rules only fire for requests made by filmizip, vidmoly and the player
+// hosts the user granted (initiatorDomains), so they do nothing on any other
+// site even though the permission itself is browser-wide.
+// ---------------------------------------------------------------------------
+
+/** Kept in step with AD_URL in page-script.js. */
+const AD_NETWORK_DOMAINS = [
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "adservice.google.com",
+    "popads.net",
+    "popcash.net",
+    "propellerads.com",
+    "propellerclick.com",
+    "onclickads.net",
+    "onclickperformance.com",
+    "webls.net"
+];
+
+/** Everything except main_frame: a top-level navigation is the user's own. */
+const BLOCKED_TYPES = ["script", "sub_frame", "xmlhttprequest", "image", "media", "ping", "websocket", "other"];
+
+/** "*://abstream.to/*" -> "abstream.to" */
+function hostFromOrigin(origin) {
+    return origin.replace(/^\*:\/\//, "").replace(/\/\*$/, "").replace(/^\*\./, "");
+}
+
+async function networkBlockingOn() {
+    const { enabled, modules } = await ext.storage.local.get(["enabled", "modules"]);
+
+    return enabled !== false && modules?.network !== false;
+}
+
+async function wantedNetworkRules() {
+    if (!(await networkBlockingOn())) {
+        return [];
+    }
+
+    const initiatorDomains = [...new Set([...STATIC_HOSTS, ...(await grantedOrigins()).map(hostFromOrigin)])];
+    const block = { type: "block" };
+
+    return [
+        {
+            id: 1,
+            priority: 1,
+            action: block,
+            condition: { requestDomains: AD_NETWORK_DOMAINS, initiatorDomains, resourceTypes: BLOCKED_TYPES }
+        },
+        {
+            // The vidmoly player's tracker frames, matched as in TRACKER_SRC.
+            id: 2,
+            priority: 1,
+            action: block,
+            condition: { urlFilter: "videocdnmetrika", initiatorDomains, resourceTypes: BLOCKED_TYPES }
+        },
+        {
+            id: 3,
+            priority: 1,
+            action: block,
+            condition: { urlFilter: "f.php?sid=", initiatorDomains, resourceTypes: ["sub_frame"] }
+        }
+    ];
+}
+
+/** Dynamic rules persist across restarts, so the old set is always replaced. */
+async function rebuildNetworkRules() {
+    const existing = await ext.declarativeNetRequest.getDynamicRules();
+
+    await ext.declarativeNetRequest.updateDynamicRules({
+        removeRuleIds: existing.map((rule) => rule.id),
+        addRules: await wantedNetworkRules()
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Rebuilding
+// ---------------------------------------------------------------------------
+
 /**
  * Rebuilds the dynamic registrations from scratch. Re-registering an existing
  * id throws, and registrations persist across restarts, so the previous set is
@@ -169,20 +255,32 @@ async function rebuildDynamicScripts() {
  */
 let syncChain = Promise.resolve();
 
-function syncDynamicScripts() {
+function queueRebuild(step, label) {
     syncChain = syncChain
-        .then(rebuildDynamicScripts)
-        .catch((error) => console.error("[popup-blocker] content script registration failed", error));
+        .then(step)
+        .catch((error) => console.error(`[popup-blocker] ${label} failed`, error));
 
     return syncChain;
 }
 
-ext.permissions.onAdded.addListener(syncDynamicScripts);
-ext.permissions.onRemoved.addListener(syncDynamicScripts);
-ext.runtime.onInstalled.addListener(syncDynamicScripts);
-ext.runtime.onStartup?.addListener(syncDynamicScripts);
+/** Granted hosts feed both the content scripts and the rules' initiators. */
+function syncAll() {
+    queueRebuild(rebuildDynamicScripts, "content script registration");
+    return queueRebuild(rebuildNetworkRules, "network rule update");
+}
 
-syncDynamicScripts();
+ext.permissions.onAdded.addListener(syncAll);
+ext.permissions.onRemoved.addListener(syncAll);
+ext.runtime.onInstalled.addListener(syncAll);
+ext.runtime.onStartup?.addListener(syncAll);
+
+ext.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && ("enabled" in changes || "modules" in changes)) {
+        queueRebuild(rebuildNetworkRules, "network rule update");
+    }
+});
+
+syncAll();
 
 // ---------------------------------------------------------------------------
 // Messages

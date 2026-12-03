@@ -24,6 +24,8 @@ Current release: `2.2.0`
 - blocks synthetic navigation to ad and affiliate URLs via `anchor.click()`
   and `form.submit()`, the paths a popunder falls back to once `window.open`
   is taken away (on by default, its own switch)
+- stops known ad networks (PopAds, Propeller, DoubleClick, ...) from loading
+  at all, for requests made by Filmizip and the players you enabled
 - removes ad slots and full-screen ad interstitials injected at runtime
 - stops the tracker iframes that the `vidmoly.biz` player injects around the video before playback
 - toolbar toggle to turn blocking off when a page misbehaves
@@ -49,7 +51,17 @@ Poki support was removed in `2.0.0`; the project now targets Filmizip only.
 
 ## How it works
 
-Two content scripts run at `document_start`:
+The first line is network blocking. `background.js` keeps a small set of
+`declarativeNetRequest` rules that refuse requests to known ad networks, so
+their popunder code is never downloaded. Every rule carries
+`initiatorDomains` - Filmizip, vidmoly and the player hosts granted in the
+popup - so the rules do nothing on any other site, even though Firefox
+describes the permission as "Block content on any page". The rules are
+rebuilt whenever a host is granted or revoked, and removed while blocking or
+the "Ad networks" switch is off.
+
+Everything not on that list is handled in the page. Two content scripts run
+at `document_start`:
 
 - `content.js` (isolated world) removes ad containers and overlays. It scans only
   the subtrees a `MutationObserver` reports as added, throttled to one pass per
@@ -94,7 +106,8 @@ otherwise frequency capping, not the extension, decides what you see.
 ## Privacy
 
 No data is collected, stored or transmitted. The extension makes no network
-requests of its own. It ships with no broad host access; any additional host is
+requests of its own, and its network rules only ever block - they never
+redirect, rewrite or log a request. It ships with no broad host access; any additional host is
 granted explicitly by the user from the popup and can be revoked there or from
 `about:addons`.
 
@@ -161,12 +174,17 @@ points at.
 Releasing a new version, in order:
 
 1. Bump `version` in `manifest.json` and `package.json`
-2. `npm run lint && npm run sign`
+2. `npm test && npm run lint && npm run sign`
 3. Commit `popup-overlay-blocker.xpi` and `updates.json` together, push to `main`
 
 That is the whole release. Both files are written by `npm run sign`, and
 committing them in one go is what keeps them consistent: `updates.json`
 announces a version, and the `.xpi` sitting next to it *is* that version.
+
+A release that adds a permission does not update silently. Firefox holds it
+and shows a notice in the ☰ menu until the user accepts the new permission;
+until then they stay on the previous version. `2.2.0` is such a release - it
+adds `declarativeNetRequest` - so mention it wherever users get release news.
 
 Publishing a GitHub release as well is optional and changes nothing - the
 download link and the update check both read from the default branch, not from
@@ -227,6 +245,8 @@ Chrome or Edge:
    nothing is requested at install time, that each host is granted individually
    by the user from the popup, and that a fixed match list cannot work because
    the player domains rotate
+7. `declarativeNetRequest` is used for block rules only, each limited by
+   `initiatorDomains` to Filmizip and the hosts the user enabled
 
 `browser_specific_settings.gecko` carries the add-on id, the minimum version and
 `data_collection_permissions: { required: ["none"] }`, which AMO requires as an

@@ -72,10 +72,10 @@ export function loadContentScript(stored = {}, url = "https://filmizip.com/") {
  * Fake extension API for background.js. Every async call yields for a random
  * few milliseconds, so concurrent callers really interleave.
  */
-export function fakeBackgroundApi({ session = {}, origins = [], manifestMatches = [] } = {}) {
+export function fakeBackgroundApi({ session = {}, local = {}, origins = [], manifestMatches = [] } = {}) {
     const jitter = () => tick(Math.random() * 5);
-    const listeners = { message: [], added: [], installed: [] };
-    const state = { session, registered: [], duplicateErrors: 0, matches: null, badge: {} };
+    const listeners = { message: [], added: [], installed: [], storage: [] };
+    const state = { session, local, registered: [], duplicateErrors: 0, matches: null, badge: {}, rules: [] };
 
     const api = {
         runtime: {
@@ -114,7 +114,33 @@ export function fakeBackgroundApi({ session = {}, origins = [], manifestMatches 
                 state.matches = scripts[0].matches;
             }
         },
+        declarativeNetRequest: {
+            async getDynamicRules() {
+                await jitter();
+                return structuredClone(state.rules);
+            },
+            async updateDynamicRules({ removeRuleIds = [], addRules = [] }) {
+                await jitter();
+
+                const kept = state.rules.filter((rule) => !removeRuleIds.includes(rule.id));
+
+                for (const rule of addRules) {
+                    if (kept.some((existing) => existing.id === rule.id)) {
+                        throw new Error(`Duplicate rule id ${rule.id}`);
+                    }
+                }
+
+                state.rules = [...kept, ...structuredClone(addRules)];
+            }
+        },
         storage: {
+            onChanged: { addListener: (fn) => listeners.storage.push(fn) },
+            local: {
+                async get(keys) {
+                    await jitter();
+                    return Object.fromEntries(keys.filter((key) => key in state.local).map((key) => [key, state.local[key]]));
+                }
+            },
             session: {
                 async get(key) {
                     await jitter();

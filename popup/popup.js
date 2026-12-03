@@ -1,7 +1,7 @@
 const ext = globalThis.browser ?? globalThis.chrome;
 
 /** Must match MODULE_DEFAULTS in content.js. */
-const MODULE_DEFAULTS = { ads: true, open: true, synthetic: true, overlays: false, clicks: false };
+const MODULE_DEFAULTS = { ads: true, open: true, synthetic: true, network: true, overlays: false, clicks: false };
 
 const HINT_ON = "Active on filmizip.com and its embeds. The badge counts blocked items on the current tab.";
 const HINT_OFF = "Disabled. Reload open tabs to restore removed elements.";

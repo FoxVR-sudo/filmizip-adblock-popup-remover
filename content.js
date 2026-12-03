@@ -84,6 +84,7 @@
         ads: true,        // exact ad-container selectors
         open: true,       // window.open guard
         synthetic: true,  // anchor.click()/form.submit() to ad destinations
+        network: true,    // ad network requests (enforced by the background)
         overlays: false,  // full-screen interstitial heuristic
         clicks: false     // click traps and synthetic navigation
     };

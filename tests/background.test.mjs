@@ -64,3 +64,41 @@ test("overlapping permission events never register the same script twice", async
     // Neither the optional wildcard nor a manifest-covered origin is registered.
     assert.deepEqual(state.matches, ["*://player.example/*"]);
 });
+
+test("blocks ad networks only for requests from Filmizip and granted players", async () => {
+    const { api, state } = fakeBackgroundApi({
+        origins: ["*://*/*", "*://filmizip.com/*", "*://player.example/*"],
+        manifestMatches: ["*://filmizip.com/*"]
+    });
+
+    startBackground(api);
+    await tick(300);
+
+    assert.ok(state.rules.length > 0);
+
+    for (const rule of state.rules) {
+        assert.equal(rule.action.type, "block");
+        assert.deepEqual(rule.condition.initiatorDomains.sort(), ["filmizip.com", "player.example", "vidmoly.biz"]);
+        assert.ok(!rule.condition.resourceTypes.includes("main_frame"));
+    }
+
+    assert.ok(state.rules[0].condition.requestDomains.includes("popads.net"));
+});
+
+test("network rules follow the main switch and the network module", async () => {
+    const { api, listeners, state } = fakeBackgroundApi({ local: { enabled: false } });
+
+    startBackground(api);
+    await tick(200);
+    assert.deepEqual(state.rules, []);
+
+    state.local = { enabled: true, modules: { network: false } };
+    listeners.storage.forEach((fn) => fn({ modules: {} }, "local"));
+    await tick(200);
+    assert.deepEqual(state.rules, []);
+
+    state.local = { enabled: true };
+    listeners.storage.forEach((fn) => fn({ enabled: {} }, "local"));
+    await tick(200);
+    assert.equal(state.rules.length, 3);
+});
