@@ -2,12 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fakeBackgroundApi, startBackground, tick, waitFor } from "./helpers.mjs";
 
-const TAB = { tab: { id: 7 } };
+const FILMIZIP_TAB = { id: 7, url: "https://filmizip.com/film/1" };
+const OTHER_TAB = { id: 9, url: "https://news.example/article" };
 
-function dispatch(listeners, message, sender = TAB) {
+function dispatch(listeners, message, sender = { tab: FILMIZIP_TAB }) {
+    let reply;
+
     for (const listener of listeners.message) {
-        listener(message, sender);
+        reply = listener(message, sender) ?? reply;
     }
+
+    return reply;
 }
 
 test("concurrent reports from several frames are all kept", async () => {
@@ -18,25 +23,18 @@ test("concurrent reports from several frames are all kept", async () => {
     dispatch(listeners, { type: "reset", host: "filmizip.com" });
 
     for (let i = 0; i < 5; i += 1) {
-        dispatch(listeners, { type: "blocked", count: 1 });
+        dispatch(listeners, { type: "blocked", count: 1, host: "player.example", items: [{ kind: "window.open", info: `ad ${i}` }] });
     }
 
-    dispatch(listeners, { type: "announce", host: "filmizip.com", top: true, frames: [{ host: "player.example", major: true }] });
-    dispatch(listeners, { type: "announce", host: "player.example", top: false, frames: [{ host: "ads.example", major: false }] });
-    await waitFor(() => state.session["tab:7"]?.active.length === 2 && state.session["tab:7"].blocked === 5);
+    await waitFor(() => state.session["tab:7"]?.blocked === 5);
 
-    assert.deepEqual(state.session["tab:7"], {
-        host: "filmizip.com",
-        frames: { "player.example": true, "ads.example": false },
-        active: ["filmizip.com", "player.example"],
-        blocked: 5,
-        log: []
-    });
+    assert.equal(state.session["tab:7"].host, "filmizip.com");
+    assert.equal(state.session["tab:7"].log.length, 5);
     assert.equal(state.badge[7], "5");
 });
 
 test("the badge count survives the event page being unloaded", async () => {
-    const session = { "tab:7": { host: "filmizip.com", frames: {}, active: [], blocked: 5 } };
+    const session = { "tab:7": { host: "filmizip.com", blocked: 5, log: [] } };
     const { api, listeners, state } = fakeBackgroundApi({ session });
 
     startBackground(api);
@@ -44,76 +42,6 @@ test("the badge count survives the event page being unloaded", async () => {
     await waitFor(() => state.badge[7] !== undefined);
 
     assert.equal(state.badge[7], "6");
-});
-
-test("overlapping permission events never register the same script twice", async () => {
-    const { api, listeners, state } = fakeBackgroundApi({
-        origins: ["*://*/*", "*://filmizip.com/*", "*://player.example/*"],
-        manifestMatches: ["*://filmizip.com/*"]
-    });
-
-    startBackground(api);
-
-    for (const listener of [...listeners.installed, ...listeners.added, ...listeners.added]) {
-        listener();
-    }
-
-    // Four rebuilds were queued (start-up, install, two grants); assert only
-    // once all of them are done, not in the middle of one.
-    await waitFor(() => state.registerCalls === 4 && state.ruleUpdates === 4);
-
-    assert.equal(state.duplicateErrors, 0);
-    assert.deepEqual(state.registered.sort(), ["dynamic-isolated", "dynamic-main"]);
-    // Neither the optional wildcard nor a manifest-covered origin is registered.
-    assert.deepEqual(state.matches, ["*://player.example/*"]);
-});
-
-test("blocks ad networks only for requests from Filmizip and granted players", async () => {
-    const { api, state } = fakeBackgroundApi({
-        origins: ["*://*/*", "*://filmizip.com/*", "*://player.example/*"],
-        manifestMatches: ["*://filmizip.com/*"]
-    });
-
-    startBackground(api);
-    await waitFor(() => state.rules.length === 5);
-
-    for (const rule of state.rules) {
-        assert.equal(rule.action.type, "block");
-        assert.deepEqual(rule.condition.initiatorDomains.sort(), ["filmizip.com", "player.example", "vidmoly.biz"]);
-        // Only the affiliate-landing rule may stop a page from opening.
-        assert.equal(rule.condition.resourceTypes.includes("main_frame"), rule.id === 4 || rule.id === 5);
-    }
-
-    assert.ok(state.rules.find((rule) => rule.id === 1).condition.requestDomains.includes("popads.net"));
-    assert.deepEqual(state.rules.find((rule) => rule.id === 5).condition.requestDomains, ["s.click.aliexpress.com"]);
-
-    // The affiliate-landing rule must be a real RE2 pattern that catches the
-    // casino redirect and leaves ordinary pages alone.
-    const landing = new RegExp(state.rules.find((rule) => rule.id === 4).condition.regexFilter, "i");
-
-    assert.ok(landing.test("https://casino.example/registration?token_name=x&s2s.req_id=1"));
-    assert.ok(landing.test("https://bet.example/?btag=a1"));
-    assert.ok(landing.test("https://www.aliexpress.com/item/1.html?aff_fcid=x&aff_trace_key=y"));
-    assert.ok(!landing.test("https://filmizip.com/film/1?page=2"));
-    assert.ok(!landing.test("https://x.example/?s2sXreq=1"));
-});
-
-test("network rules follow the main switch and the network module", async () => {
-    const { api, listeners, state } = fakeBackgroundApi({ local: { enabled: false } });
-
-    startBackground(api);
-    await tick(200);
-    assert.deepEqual(state.rules, []);
-
-    state.local = { enabled: true, modules: { network: false } };
-    listeners.storage.forEach((fn) => fn({ modules: {} }, "local"));
-    await tick(200);
-    assert.deepEqual(state.rules, []);
-
-    state.local = { enabled: true };
-    listeners.storage.forEach((fn) => fn({ enabled: {} }, "local"));
-    await waitFor(() => state.rules.length === 5);
-    assert.equal(state.rules.length, 5);
 });
 
 test("keeps a capped, newest-first log of what was blocked", async () => {
@@ -128,10 +56,125 @@ test("keeps a capped, newest-first log of what was blocked", async () => {
 
     await waitFor(() => state.session["tab:7"]?.blocked === 30);
 
-    const { log, blocked } = state.session["tab:7"];
+    const { log } = state.session["tab:7"];
 
-    assert.equal(blocked, 30);
     assert.equal(log.length, 25);
     assert.equal(log[0].info, "ad 29");
     assert.equal(log[0].host, "filmizip.com");
+});
+
+test("a frame inside a Filmizip tab is told to activate and gets the stylesheet", async () => {
+    const { api, listeners, state } = fakeBackgroundApi();
+
+    startBackground(api);
+
+    const verdict = await dispatch(listeners, { type: "frameVerdict" }, { tab: FILMIZIP_TAB, frameId: 3 });
+
+    assert.equal(verdict.active, true);
+    assert.deepEqual(JSON.parse(JSON.stringify(state.insertedCss)), [{ tabId: 7, frameIds: [3], files: ["style.css"] }]);
+});
+
+test("a frame on any other website stays inert", async () => {
+    const { api, listeners, state } = fakeBackgroundApi();
+
+    startBackground(api);
+
+    const verdict = await dispatch(listeners, { type: "frameVerdict" }, { tab: OTHER_TAB, frameId: 3 });
+
+    assert.equal(verdict.active, false);
+    assert.deepEqual(state.insertedCss, []);
+});
+
+test("network rules cover Filmizip by initiator and its open tabs by id", async () => {
+    const { api, state } = fakeBackgroundApi({ tabs: [FILMIZIP_TAB, OTHER_TAB] });
+
+    startBackground(api);
+    await waitFor(() => state.rules.length === 5 && state.sessionRules.length === 5);
+
+    for (const rule of state.rules) {
+        assert.equal(rule.action.type, "block");
+        assert.deepEqual(rule.condition.initiatorDomains, ["filmizip.com", "vidmoly.biz"]);
+        assert.equal(rule.condition.tabIds, undefined);
+    }
+
+    for (const rule of state.sessionRules) {
+        assert.ok(rule.id > 100);
+        assert.deepEqual(rule.condition.tabIds, [7]);
+        assert.equal(rule.condition.initiatorDomains, undefined);
+    }
+
+    // Only the affiliate rules may stop a page from opening.
+    for (const rule of state.rules) {
+        assert.equal(rule.condition.resourceTypes.includes("main_frame"), rule.id === 4 || rule.id === 5);
+    }
+
+    assert.ok(state.rules.find((rule) => rule.id === 1).condition.requestDomains.includes("popads.net"));
+    assert.deepEqual(state.rules.find((rule) => rule.id === 5).condition.requestDomains, ["s.click.aliexpress.com"]);
+
+    // The affiliate-landing rule must be a real RE2 pattern that catches the
+    // redirects and leaves ordinary pages alone.
+    const landing = new RegExp(state.rules.find((rule) => rule.id === 4).condition.regexFilter, "i");
+
+    assert.ok(landing.test("https://casino.example/registration?token_name=x&s2s.req_id=1"));
+    assert.ok(landing.test("https://bet.example/?btag=a1"));
+    assert.ok(landing.test("https://www.aliexpress.com/item/1.html?aff_fcid=x&aff_trace_key=y"));
+    assert.ok(!landing.test("https://filmizip.com/film/1?page=2"));
+    assert.ok(!landing.test("https://x.example/?s2sXreq=1"));
+});
+
+test("tab rules follow Filmizip tabs as they open and close", async () => {
+    const { api, listeners, state } = fakeBackgroundApi({ tabs: [OTHER_TAB] });
+
+    startBackground(api);
+    await waitFor(() => state.sessionUpdates >= 1);
+    assert.deepEqual(state.sessionRules, []);
+
+    state.tabs = [OTHER_TAB, FILMIZIP_TAB];
+    listeners.tabUpdated.forEach((fn) => fn(7, { url: FILMIZIP_TAB.url }));
+    await waitFor(() => state.sessionRules.length === 5);
+    assert.deepEqual(state.sessionRules[0].condition.tabIds, [7]);
+
+    state.tabs = [OTHER_TAB];
+    listeners.tabRemoved.forEach((fn) => fn(7));
+    await waitFor(() => state.sessionRules.length === 0);
+    assert.deepEqual(state.sessionRules, []);
+});
+
+test("network rules follow the main switch and the network module", async () => {
+    const { api, listeners, state } = fakeBackgroundApi({ local: { enabled: false }, tabs: [FILMIZIP_TAB] });
+
+    startBackground(api);
+    await waitFor(() => state.ruleUpdates >= 1 && state.sessionUpdates >= 1);
+    assert.deepEqual(state.rules, []);
+    assert.deepEqual(state.sessionRules, []);
+
+    state.local = { enabled: true, modules: { network: false } };
+    listeners.storage.forEach((fn) => fn({ modules: {} }, "local"));
+    await waitFor(() => state.ruleUpdates >= 2);
+    assert.deepEqual(state.rules, []);
+
+    state.local = { enabled: true };
+    listeners.storage.forEach((fn) => fn({ enabled: {} }, "local"));
+    await waitFor(() => state.rules.length === 5 && state.sessionRules.length === 5);
+    assert.equal(state.rules.length, 5);
+});
+
+test("repeated start-up events never collide on rule ids, and old per-host scripts are removed", async () => {
+    const { api, listeners, state } = fakeBackgroundApi({
+        tabs: [FILMIZIP_TAB],
+        legacyScripts: ["dynamic-isolated", "dynamic-main"]
+    });
+
+    startBackground(api);
+    listeners.installed.forEach((fn) => fn());
+    listeners.installed.forEach((fn) => fn());
+
+    // Three rebuilds were queued; a duplicate id would reject one of them
+    // and leave the rule set empty or short.
+    await waitFor(() => state.ruleUpdates === 3 && state.sessionUpdates === 3);
+    await tick(50);
+
+    assert.equal(state.rules.length, 5);
+    assert.equal(state.sessionRules.length, 5);
+    assert.deepEqual(state.registered, []);
 });

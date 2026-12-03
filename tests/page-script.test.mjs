@@ -114,3 +114,10 @@ test("blocks a scripted click on an AliExpress affiliate link", () => {
 
     assert.ok(blocked.some((detail) => detail.startsWith("synthetic anchor click|")));
 });
+
+test("leaves another website's own page completely untouched", () => {
+    const { win, opened } = loadPageScript("https://news.example/article");
+
+    assert.notEqual(win.open(AD), null);
+    assert.deepEqual(opened, [AD]);
+});

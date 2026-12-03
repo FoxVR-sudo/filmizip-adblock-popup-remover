@@ -11,6 +11,38 @@
  * nothing is injected at runtime and no code is fetched.
  */
 (() => {
+    const HOSTNAME = window.location.hostname;
+
+    /** Must match TRUSTED_HOSTS in content.js. */
+    const TRUSTED_HOSTS = ["filmizip.com", "vidmoly.biz"];
+    const IS_TRUSTED = TRUSTED_HOSTS.some((base) => HOSTNAME === base || HOSTNAME.endsWith(`.${base}`));
+
+    // The manifest injects this into every frame of every site, because the
+    // players' hosts rotate. Some other website's own page is left alone
+    // entirely - nothing is patched there.
+    if (window.top === window && !IS_TRUSTED) {
+        return;
+    }
+
+    /**
+     * Where the browser exposes the frame's ancestors, the top-level site is
+     * known without asking anyone, and a frame on some other website can
+     * leave before doing any work. Elsewhere the background decides.
+     */
+    const ancestors = window.location.ancestorOrigins;
+    const topOrigin = ancestors && ancestors.length > 0 ? ancestors[ancestors.length - 1] : "";
+    const TOP_HOST = (() => {
+        try {
+            return topOrigin ? new URL(topOrigin).hostname : "";
+        } catch {
+            return "";
+        }
+    })();
+
+    if (TOP_HOST && !TRUSTED_HOSTS.some((base) => TOP_HOST === base || TOP_HOST.endsWith(`.${base}`))) {
+        return;
+    }
+
     const INSTALL_FLAG = "__popupBlockerInstalled__";
 
     if (window[INSTALL_FLAG]) {
@@ -24,11 +56,23 @@
         writable: false
     });
 
-    const HOSTNAME = window.location.hostname;
     const IS_VIDMOLY = HOSTNAME === "vidmoly.biz" || HOSTNAME.endsWith(".vidmoly.biz");
 
-    /** All three flags are mirrored onto <html> by the isolated content script. */
-    const isDisabled = () => document.documentElement?.dataset.popupBlocker === "off";
+    /**
+     * All three flags are mirrored onto <html> by the isolated content script.
+     *
+     * With no flag written yet, a Filmizip or vidmoly frame counts as on, so
+     * nothing slips through while storage resolves. A frame on any other host
+     * counts as off: it may be an iframe on an unrelated website, and only
+     * becomes active once the content script has confirmed it sits in a
+     * Filmizip tab and written "on". The guards are still installed up front,
+     * so a reference to window.open grabbed early is already the guarded one.
+     */
+    const isDisabled = () => {
+        const flag = document.documentElement?.dataset.popupBlocker;
+
+        return flag === undefined ? !IS_TRUSTED : flag === "off";
+    };
     const isDebug = () => document.documentElement?.dataset.popupBlockerDebug === "on";
 
     /**

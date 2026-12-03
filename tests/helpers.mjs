@@ -86,61 +86,79 @@ export function loadContentScript(stored = {}, url = "https://filmizip.com/") {
 }
 
 /**
- * Fake extension API for background.js. Every async call yields for a random
- * few milliseconds, so concurrent callers really interleave.
+ * content.js inside an about:blank iframe - a frame on a host the manifest
+ * does not name - with the background answering `verdict` to frameVerdict.
  */
-export function fakeBackgroundApi({ session = {}, local = {}, origins = [], manifestMatches = [] } = {}) {
-    const jitter = () => tick(Math.random() * 5);
-    const listeners = { message: [], added: [], installed: [], storage: [] };
-    const state = { session, local, registered: [], duplicateErrors: 0, matches: null, badge: {}, rules: [], registerCalls: 0, ruleUpdates: 0 };
+export function loadContentScriptInFrame(verdict) {
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+        url: "https://filmizip.com/",
+        runScripts: "outside-only"
+    });
+    const frame = dom.window.document.createElement("iframe");
 
-    const api = {
+    dom.window.document.body.append(frame);
+
+    const win = frame.contentWindow;
+    const sent = [];
+
+    win.chrome = {
         runtime: {
-            getManifest: () => ({ content_scripts: [{ matches: manifestMatches }] }),
-            onMessage: { addListener: (fn) => listeners.message.push(fn) },
-            onInstalled: { addListener: (fn) => listeners.installed.push(fn) },
-            onStartup: { addListener() {} }
-        },
-        permissions: {
-            getAll: async () => ({ origins }),
-            contains: async ({ origins: asked }) => asked.every((origin) => origins.includes(origin)),
-            onAdded: { addListener: (fn) => listeners.added.push(fn) },
-            onRemoved: { addListener() {} }
-        },
-        scripting: {
-            async getRegisteredContentScripts() {
-                await jitter();
-                return state.registered.map((id) => ({ id }));
-            },
-            async unregisterContentScripts({ ids }) {
-                await jitter();
-                state.registered = state.registered.filter((id) => !ids.includes(id));
-            },
-            async registerContentScripts(scripts) {
-                await jitter();
-
-                for (const script of scripts) {
-                    if (state.registered.includes(script.id)) {
-                        state.duplicateErrors += 1;
-                        throw new Error(`Duplicate script id ${script.id}`);
-                    }
-
-                    state.registered.push(script.id);
-                }
-
-                state.matches = scripts[0].matches;
-                state.registerCalls += 1;
+            sendMessage: async (message) => {
+                sent.push(message);
+                return message.type === "frameVerdict" ? verdict : undefined;
             }
         },
-        declarativeNetRequest: {
-            async getDynamicRules() {
+        storage: {
+            local: { get: async () => ({}) },
+            onChanged: { addListener() {} }
+        }
+    };
+
+    win.eval(source("content.js"));
+
+    return { win, sent };
+}
+
+/**
+ * Fake extension API for background.js. Every async call yields for a random
+ * few milliseconds, so concurrent callers really interleave.
+ *
+ * `tabs` is the browser's tab list as [{ id, url }]; tabs.query filters it
+ * by the url patterns the way the real API does for host-only patterns.
+ */
+export function fakeBackgroundApi({ session = {}, local = {}, tabs = [], legacyScripts = [] } = {}) {
+    const jitter = () => tick(Math.random() * 5);
+    const listeners = { message: [], installed: [], storage: [], tabUpdated: [], tabRemoved: [] };
+    const state = {
+        session,
+        local,
+        tabs,
+        registered: [...legacyScripts],
+        badge: {},
+        rules: [],
+        sessionRules: [],
+        ruleUpdates: 0,
+        sessionUpdates: 0,
+        insertedCss: []
+    };
+
+    function patternMatches(pattern, url) {
+        const host = new URL(url).hostname;
+        const wanted = pattern.replace(/^\*:\/\//, "").replace(/\/\*$/, "");
+
+        return wanted.startsWith("*.") ? host.endsWith(wanted.slice(1)) : host === wanted;
+    }
+
+    function ruleStore(key, counter) {
+        return {
+            async get() {
                 await jitter();
-                return structuredClone(state.rules);
+                return structuredClone(state[key]);
             },
-            async updateDynamicRules({ removeRuleIds = [], addRules = [] }) {
+            async update({ removeRuleIds = [], addRules = [] }) {
                 await jitter();
 
-                const kept = state.rules.filter((rule) => !removeRuleIds.includes(rule.id));
+                const kept = state[key].filter((rule) => !removeRuleIds.includes(rule.id));
 
                 for (const rule of addRules) {
                     if (kept.some((existing) => existing.id === rule.id)) {
@@ -148,9 +166,40 @@ export function fakeBackgroundApi({ session = {}, local = {}, origins = [], mani
                     }
                 }
 
-                state.rules = [...kept, ...structuredClone(addRules)];
-                state.ruleUpdates += 1;
+                state[key] = [...kept, ...structuredClone(addRules)];
+                state[counter] += 1;
             }
+        };
+    }
+
+    const dynamicRules = ruleStore("rules", "ruleUpdates");
+    const sessionRules = ruleStore("sessionRules", "sessionUpdates");
+
+    const api = {
+        runtime: {
+            onMessage: { addListener: (fn) => listeners.message.push(fn) },
+            onInstalled: { addListener: (fn) => listeners.installed.push(fn) },
+            onStartup: { addListener() {} }
+        },
+        scripting: {
+            async getRegisteredContentScripts({ ids }) {
+                await jitter();
+                return state.registered.filter((id) => ids.includes(id)).map((id) => ({ id }));
+            },
+            async unregisterContentScripts({ ids }) {
+                await jitter();
+                state.registered = state.registered.filter((id) => !ids.includes(id));
+            },
+            async insertCSS({ target, files }) {
+                await jitter();
+                state.insertedCss.push({ ...target, files });
+            }
+        },
+        declarativeNetRequest: {
+            getDynamicRules: dynamicRules.get,
+            updateDynamicRules: dynamicRules.update,
+            getSessionRules: sessionRules.get,
+            updateSessionRules: sessionRules.update
         },
         storage: {
             onChanged: { addListener: (fn) => listeners.storage.push(fn) },
@@ -180,7 +229,14 @@ export function fakeBackgroundApi({ session = {}, local = {}, origins = [], mani
             },
             setBadgeBackgroundColor() {}
         },
-        tabs: { onRemoved: { addListener() {} } }
+        tabs: {
+            async query({ url: patterns }) {
+                await jitter();
+                return state.tabs.filter((tab) => patterns.some((pattern) => patternMatches(pattern, tab.url)));
+            },
+            onUpdated: { addListener: (fn) => listeners.tabUpdated.push(fn) },
+            onRemoved: { addListener: (fn) => listeners.tabRemoved.push(fn) }
+        }
     };
 
     return { api, listeners, state };
@@ -188,5 +244,5 @@ export function fakeBackgroundApi({ session = {}, local = {}, origins = [], mani
 
 /** Starts background.js in a fresh context, as Firefox does after an unload. */
 export function startBackground(api) {
-    vm.runInNewContext(source("background.js"), { browser: api, console, setTimeout, structuredClone });
+    vm.runInNewContext(source("background.js"), { browser: api, console, setTimeout, clearTimeout, structuredClone, URL });
 }

@@ -3,44 +3,26 @@ const ext = globalThis.browser ?? globalThis.chrome;
 /** Must match MODULE_DEFAULTS in content.js. */
 const MODULE_DEFAULTS = { ads: true, open: true, synthetic: true, network: true, overlays: false, clicks: false };
 
-const HINT_ON = "Active on filmizip.com and its embeds. The badge counts blocked items on the current tab.";
-const HINT_OFF = "Disabled. Reload open tabs to restore removed elements.";
+/** Must match STATIC_HOSTS in background.js. */
+const STATIC_HOSTS = ["filmizip.com", "vidmoly.biz"];
 
-/**
- * Firefox closes the popup as soon as it shows the permission doorhanger, so a
- * grant looks like nothing happened. The result is only visible on reopen.
- */
-const REOPEN_NOTE = "Firefox closes this popup while it asks for permission. Reopen it to see the result.";
-
-/**
- * Firefox reports the manifest's content_script matches from
- * permissions.getAll() alongside real grants. Listing those as things the user
- * enabled is wrong twice over: they were never asked, and permissions.remove()
- * cannot revoke them, so the button next to them does nothing.
- */
-const MANIFEST_ORIGINS = new Set(
-    (ext.runtime.getManifest().content_scripts || []).flatMap((script) => script.matches || [])
-);
-
-document.getElementById("version").textContent = ext.runtime.getManifest().version;
+/** The host access the manifest asks for; without it only filmizip.com itself is covered. */
+const ALL_SITES = { origins: ["*://*/*"] };
 
 const enabledBox = document.getElementById("enabled");
 const debugBox = document.getElementById("debug");
-const hint = document.getElementById("hint");
-const framesList = document.getElementById("frames");
-const framesHint = document.getElementById("frames-hint");
-const enableAllButton = document.getElementById("enable-all");
-const grantedHeading = document.getElementById("granted-heading");
-const grantedList = document.getElementById("granted");
-const grantedHint = document.getElementById("granted-hint");
+const statusLine = document.getElementById("status");
+const permissionBox = document.getElementById("permission");
+const grantButton = document.getElementById("grant");
 const logHeading = document.getElementById("log-heading");
 const logList = document.getElementById("log");
 const logHint = document.getElementById("log-hint");
 const copyLogButton = document.getElementById("copy-log");
 
-function renderEnabled(enabled) {
-    enabledBox.checked = enabled;
-    hint.textContent = enabled ? HINT_ON : HINT_OFF;
+document.getElementById("version").textContent = ext.runtime.getManifest().version;
+
+function isCovered(host) {
+    return STATIC_HOSTS.some((base) => host === base || host.endsWith(`.${base}`));
 }
 
 /**
@@ -53,100 +35,23 @@ async function activeTabId() {
     return tab?.id;
 }
 
-function originFor(host) {
-    return `*://${host}/*`;
-}
+function renderStatus(enabled, host, hasAccess) {
+    statusLine.className = "status";
 
-/** "*://abstream.to/*" -> "abstream.to" */
-function hostFromOrigin(origin) {
-    return origin.replace(/^\*:\/\//, "").replace(/\/\*$/, "");
-}
-
-function row(host, label, ok) {
-    const item = document.createElement("li");
-    const name = document.createElement("span");
-
-    name.className = "host";
-    name.textContent = host;
-    item.append(name);
-
-    const state = document.createElement("span");
-
-    state.className = ok ? "state ok" : "state";
-    state.textContent = label;
-    item.append(state);
-
-    return item;
-}
-
-function button(text, onClick) {
-    const element = document.createElement("button");
-
-    element.type = "button";
-    element.textContent = text;
-    element.addEventListener("click", onClick);
-
-    return element;
-}
-
-/**
- * Players are embedded from short-lived domains, so the page reports whatever
- * it actually loaded and each host is granted individually here. Host strings
- * come from the page, so they are only ever written with textContent.
- */
-function renderFrames(frames) {
-    framesList.replaceChildren();
-
-    const pending = frames.filter((frame) => !frame.covered && !frame.granted);
-    const covered = frames.filter((frame) => frame.covered || frame.granted);
-
-    // Only the player-sized frames are offered in bulk. Share buttons and
-    // tracking pixels never fire popunders, and granting access to them just
-    // widens what the extension can read for nothing.
-    const players = pending.filter((frame) => frame.major);
-
-    enableAllButton.hidden = players.length === 0;
-    enableAllButton.textContent = `Enable ${players.length} player${players.length === 1 ? "" : "s"}`;
-    enableAllButton.onclick = () => grant(players.map((frame) => originFor(frame.host)));
-
-    if (frames.length <= 1) {
-        framesHint.textContent =
-            "No player frames seen yet. Open a film, wait for the player to appear, then reopen this popup.";
+    if (!enabled) {
+        statusLine.textContent = "Off. Reload open Filmizip tabs to see them unfiltered.";
+        return;
     }
 
-    for (const frame of frames) {
-        let label = "off";
-
-        if (frame.active) {
-            label = frame.covered ? "built in" : "on";
-        } else if (frame.covered) {
-            label = "built in - reload";
-        } else if (frame.granted) {
-            label = "on - reload";
-        }
-
-        // Only worth flagging where it changes what the user should do; for a
-        // built-in host the classification is irrelevant.
-        if (!frame.page && !frame.major && !frame.covered) {
-            label = `widget - ${label}`;
-        }
-
-        const item = row(frame.host, label, frame.active);
-
-        if (!frame.covered) {
-            item.append(
-                frame.granted
-                    ? button("Disable", () => revoke([originFor(frame.host)]))
-                    : button("Enable", () => grant([originFor(frame.host)]))
-            );
-        }
-
-        framesList.append(item);
+    if (!isCovered(host)) {
+        statusLine.textContent = "Open a film on filmizip.com - protection starts by itself.";
+        return;
     }
 
-    if (frames.length > 1) {
-        framesHint.textContent = `${covered.length} of ${frames.length} covered. ${REOPEN_NOTE}`;
-    }
+    statusLine.textContent = hasAccess
+        ? "Protecting this tab, including its video players."
+        : "Protecting filmizip.com, but not its video players.";
+    statusLine.classList.add(hasAccess ? "ok" : "warn");
 }
 
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -165,15 +70,14 @@ function renderLog(blocked, log) {
     copyLogButton.hidden = log.length === 0;
 
     if (log.length === 0) {
-        logHint.textContent =
-            "Nothing yet. Network-level blocks (Ad networks) happen before the page sees them and are not listed.";
+        logHint.textContent = "Nothing yet. Ad networks stopped before loading are not listed here.";
         return;
     }
 
     logHint.textContent =
         blocked > log.length
-            ? `Showing the latest ${log.length}. Network-level blocks are not listed.`
-            : "Network-level blocks are not listed.";
+            ? `Showing the latest ${log.length}. Ad networks stopped before loading are not listed.`
+            : "Ad networks stopped before loading are not listed.";
 
     for (const entry of log) {
         const item = document.createElement("li");
@@ -206,73 +110,30 @@ function renderLog(blocked, log) {
     };
 }
 
-/**
- * Every host granted so far, not just the ones on this page - the popup is the
- * only place these can be reviewed, and "what did I actually enable?" is not
- * answerable from the per-page list alone.
- */
-function renderGranted(origins) {
-    grantedList.replaceChildren();
-    grantedHeading.textContent = `Enabled hosts (${origins.length})`;
-
-    if (origins.length === 0) {
-        grantedHint.textContent = "None yet. Enable a player above to let the blocker run inside it.";
-        return;
-    }
-
-    grantedHint.textContent = "Granted by you. Revoking takes effect on the next page load.";
-
-    for (const origin of origins) {
-        const item = row(hostFromOrigin(origin), "", false);
-
-        item.append(button("Remove", () => revoke([origin])));
-        grantedList.append(item);
-    }
-}
-
-async function grant(origins) {
-    try {
-        await ext.permissions.request({ origins });
-    } catch {
-        // The user dismissed the prompt, or the popup closed underneath it.
-    }
-
-    refresh();
-}
-
-async function revoke(origins) {
-    try {
-        await ext.permissions.remove({ origins });
-    } catch {
-        // Nothing to revoke.
-    }
-
-    refresh();
-}
-
 async function refresh() {
-    const { origins = [] } = await ext.permissions.getAll();
-
-    const userGranted = origins
-        .filter((origin) => !MANIFEST_ORIGINS.has(origin))
-        .filter((origin) => origin !== "*://*/*" && origin !== "<all_urls>")
-        .sort();
-
-    renderGranted(userGranted);
-
+    const hasAccess = await ext.permissions.contains(ALL_SITES);
     const tabId = await activeTabId();
+    const state = tabId === undefined ? null : await ext.runtime.sendMessage({ type: "getState", tabId });
 
-    if (tabId === undefined) {
-        renderFrames([]);
-        renderLog(0, []);
-        return;
-    }
-
-    const state = await ext.runtime.sendMessage({ type: "getState", tabId });
-
-    renderFrames(state?.frames || []);
+    permissionBox.hidden = hasAccess;
+    renderStatus(enabledBox.checked, state?.host || "", hasAccess);
     renderLog(state?.blocked || 0, state?.log || []);
 }
+
+/**
+ * Normally granted at install. Firefox lets the user withdraw it from
+ * about:addons, and then the players are unprotected, so the popup offers it
+ * back in one click. Firefox closes the popup while it asks.
+ */
+grantButton.addEventListener("click", async () => {
+    try {
+        await ext.permissions.request(ALL_SITES);
+    } catch {
+        // Dismissed.
+    }
+
+    refresh();
+});
 
 const moduleBoxes = Object.fromEntries(
     Object.keys(MODULE_DEFAULTS).map((name) => [name, document.getElementById(`mod-${name}`)])
@@ -297,37 +158,16 @@ for (const [name, box] of Object.entries(moduleBoxes)) {
     });
 }
 
-ext.storage.local
-    .get(["enabled", "debug", "modules"])
-    .then(({ enabled, debug, modules: stored }) => {
-        renderEnabled(enabled !== false);
-        debugBox.checked = debug === true;
-        modules = renderModules(stored);
-    })
-    .catch(() => renderEnabled(true));
-
 enabledBox.addEventListener("change", () => {
-    renderEnabled(enabledBox.checked);
     ext.storage.local.set({ enabled: enabledBox.checked });
+    refresh();
 });
 
 debugBox.addEventListener("change", () => {
     ext.storage.local.set({ debug: debugBox.checked });
 });
 
-/**
- * The background stores each tab's frames in storage.session, so the popup
- * re-renders whenever that entry changes - including right after the fresh
- * reports requested below arrive. Coalesced, because every frame of the tab
- * answers separately.
- */
-let refreshTimer = 0;
-
-function scheduleRefresh() {
-    window.clearTimeout(refreshTimer);
-    refreshTimer = window.setTimeout(refresh, 100);
-}
-
+/** The block list updates live while the popup is open. */
 async function watchTab() {
     const tabId = await activeTabId();
 
@@ -335,20 +175,25 @@ async function watchTab() {
         return;
     }
 
+    let timer = 0;
+
     ext.storage.onChanged.addListener((changes, area) => {
         if (area === "session" && `tab:${tabId}` in changes) {
-            scheduleRefresh();
+            window.clearTimeout(timer);
+            timer = window.setTimeout(refresh, 100);
         }
     });
-
-    // Frames report only on change, and a player measured before its layout
-    // settled reads as a widget; a fresh report fixes that while we watch.
-    try {
-        await ext.tabs.sendMessage(tabId, { type: "announceNow" });
-    } catch {
-        // No content script in this tab (not a supported site).
-    }
 }
 
-refresh();
-watchTab();
+ext.storage.local
+    .get(["enabled", "debug", "modules"])
+    .then(({ enabled, debug, modules: stored }) => {
+        enabledBox.checked = enabled !== false;
+        debugBox.checked = debug === true;
+        modules = renderModules(stored);
+    })
+    .catch(() => {})
+    .finally(() => {
+        refresh();
+        watchTab();
+    });

@@ -25,27 +25,36 @@ Current release: `2.2.0`
   and `form.submit()`, the paths a popunder falls back to once `window.open`
   is taken away (on by default, its own switch)
 - stops known ad networks (PopAds, Propeller, DoubleClick, ...) from loading
-  at all, for requests made by Filmizip and the players you enabled
+  at all, inside Filmizip tabs
 - removes ad slots and full-screen ad interstitials injected at runtime
 - stops the tracker iframes that the `vidmoly.biz` player injects around the video before playback
-- toolbar toggle to turn blocking off when a page misbehaves
+- works by itself: no setup, nothing to enable per player
+- one switch to turn it off, and a list of what was blocked on the current tab
 - badge counter showing how many items were blocked on the current tab
-- optional console logging of every blocked item, for diagnosing a leak
+- per-feature switches and console logging under "Advanced", for diagnosing a leak
 
 ## Supported sites
 
-Built in:
+`filmizip.com`, and every video player and ad frame it embeds, whatever
+domain that frame comes from.
 
-- `filmizip.com`
-- `vidmoly.biz` (one of the video embeds loaded by Filmizip)
+Filmizip serves its players from short-lived, rotating domains (`q8y5z.com`,
+`vidstream.uns.bio`, `vidz.playerp2p.com`, ...), and the players nest ad
+frames of yet other domains, so no fixed list of hosts can cover them.
+Versions before `2.2.0` asked the user to grant each player host from the
+popup; in practice nobody could find the right host to enable, and the ad
+frames nested inside a player were missed even when they did.
 
-Filmizip serves its other players from short-lived, rotating domains
-(`q8y5z.com`, `vidstream.uns.bio`, `vidz.playerp2p.com`, ...), so a fixed match
-list in the manifest goes stale within weeks. Instead the extension ships with
-**no broad host access**: the content script on `filmizip.com` reports which
-third-party frames the page actually loaded, the popup lists them, and each one
-can be granted with a single click. Firefox asks for permission once per host
-and the grant is remembered.
+So the extension now asks for site access once, at install, and scopes itself
+to Filmizip tabs instead of to a host list:
+
+- on any other website's own page both scripts return immediately - nothing
+  is patched and nothing is written to the page
+- in a frame on an unknown host, the scripts ask the background whether the
+  frame's tab is a Filmizip tab (from `sender.tab.url`) and stay inert unless
+  it is
+- the network rules are limited to Filmizip as the initiator, and to the ids
+  of the tabs that currently show Filmizip
 
 Poki support was removed in `2.0.0`; the project now targets Filmizip only.
 
@@ -53,12 +62,13 @@ Poki support was removed in `2.0.0`; the project now targets Filmizip only.
 
 The first line is network blocking. `background.js` keeps a small set of
 `declarativeNetRequest` rules that refuse requests to known ad networks, so
-their popunder code is never downloaded. Every rule carries
-`initiatorDomains` - Filmizip, vidmoly and the player hosts granted in the
-popup - so the rules do nothing on any other site, even though Firefox
-describes the permission as "Block content on any page". The rules are
-rebuilt whenever a host is granted or revoked, and removed while blocking or
-the "Ad networks" switch is off.
+their popunder code is never downloaded. Each rule exists twice: as a dynamic
+rule limited by `initiatorDomains` to Filmizip and vidmoly, which is in place
+before any page loads, and as a session rule limited by `tabIds` to the tabs
+currently showing Filmizip, which covers the rotating player hosts and the ad
+frames inside them. The tab rules are rebuilt as Filmizip tabs open, navigate
+and close; all rules are removed while blocking or the "Ad networks" switch is
+off.
 
 Everything not on that list is handled in the page. Two content scripts run
 at `document_start`:
@@ -107,15 +117,18 @@ otherwise frequency capping, not the extension, decides what you see.
 
 No data is collected, stored or transmitted. The extension makes no network
 requests of its own, and its network rules only ever block - they never
-redirect, rewrite or log a request. It ships with no broad host access; any additional host is
-granted explicitly by the user from the popup and can be revoked there or from
-`about:addons`.
+redirect, rewrite or log a request.
 
-The host list shown in the popup comes from reading the `src` attribute of
-iframes on the page - an attribute read, not cross-origin access. It is kept
-per tab in `storage.session`, which lives in memory, is never written to disk,
-is cleared when the tab closes or the browser exits, and is never sent
-anywhere.
+It holds access to all sites (`host_permissions: ["*://*/*"]`) because the
+players it protects live on domains that change every few weeks. It uses that
+access for two things only: to run inside frames of Filmizip tabs, and to read
+a tab's address to tell whether it is a Filmizip tab. On every other site the
+scripts exit before doing anything. Access can be withdrawn in `about:addons`;
+the popup then says the players are unprotected and offers it back.
+
+The list of blocked items shown in the popup is kept per tab in
+`storage.session`, which lives in memory, is never written to disk, is cleared
+when the tab closes or the browser exits, and is never sent anywhere.
 
 ## Development
 
@@ -184,7 +197,8 @@ announces a version, and the `.xpi` sitting next to it *is* that version.
 A release that adds a permission does not update silently. Firefox holds it
 and shows a notice in the ☰ menu until the user accepts the new permission;
 until then they stay on the previous version. `2.2.0` is such a release - it
-adds `declarativeNetRequest` - so mention it wherever users get release news.
+adds `declarativeNetRequest` and access to all sites - so mention it wherever
+users get release news.
 
 Publishing a GitHub release as well is optional and changes nothing - the
 download link and the update check both read from the default branch, not from
@@ -204,9 +218,9 @@ Firefox - drag it onto a Firefox window, or `Ctrl+O`, or ☰ → Add-ons and the
 It is signed by Mozilla, so ordinary Firefox installs it without any config
 changes, and it survives a restart.
 
-After installing, click the toolbar icon while a film is open and press
-**Enable** next to the player's domain. Filmizip serves its players from
-rotating domains, so each new one is granted once, by you, and remembered.
+Firefox shows the permissions once, while installing - accept them, and that
+is all. There is nothing to set up: open a film on filmizip.com and the
+protection is already running, players included.
 
 Updates are automatic. `browser_specific_settings.gecko.update_url` points at
 `updates.json` on the default branch, Firefox polls it, and installs the build
@@ -241,12 +255,12 @@ Chrome or Edge:
 4. Answer "no" to the minified/bundled code question - no source upload is required
 5. In the notes to reviewers, state that the MAIN-world script is loaded by the
    manifest, no remote code is used, and no data is collected
-6. Expect a question about `optional_host_permissions: ["*://*/*"]`. Answer that
-   nothing is requested at install time, that each host is granted individually
-   by the user from the popup, and that a fixed match list cannot work because
-   the player domains rotate
+6. Expect a question about `host_permissions: ["*://*/*"]`. Answer that the
+   video players Filmizip embeds live on domains that rotate every few weeks,
+   that the scripts exit immediately on any page outside a Filmizip tab, and
+   that the per-host opt-in of earlier versions failed real users
 7. `declarativeNetRequest` is used for block rules only, each limited by
-   `initiatorDomains` to Filmizip and the hosts the user enabled
+   `initiatorDomains` to Filmizip or by `tabIds` to open Filmizip tabs
 
 `browser_specific_settings.gecko` carries the add-on id, the minimum version and
 `data_collection_permissions: { required: ["none"] }`, which AMO requires as an

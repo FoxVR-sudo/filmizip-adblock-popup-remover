@@ -4,48 +4,44 @@
  */
 
 /**
- * Owns three things the content scripts cannot do themselves:
+ * Owns what the content scripts cannot do themselves:
  *
- * - the per-tab badge count, so it is visible whether anything was blocked
- * - the list of third-party player frames seen on each tab, which is what the
- *   popup offers the user to enable
- * - registering content scripts on hosts the user has granted at runtime
+ * - deciding whether a frame on an unknown host sits in a Filmizip tab, so
+ *   the scripts injected everywhere only ever act inside Filmizip
+ * - the per-tab badge count and the list of recent blocks
+ * - the network rules that stop known ad networks from loading
  *
- * Filmizip embeds its players from short-lived, rotating domains, so a static
- * match list in the manifest goes stale within weeks. Instead the manifest
- * ships with no broad host access at all and the user grants a player host
- * from the popup when they meet it.
+ * Filmizip embeds its players from short-lived, rotating domains, and the
+ * players nest ad frames of yet other domains. Asking the user to grant each
+ * one did not work in practice - nobody finds the right host to enable - so
+ * the extension holds host access once and scopes itself to Filmizip tabs.
  *
  * Per-tab state lives in storage.session, not in memory. This is an event
  * page: Firefox unloads it when idle, and an in-memory map would lose the
- * frame list and restart the badge count from zero. Keeping the state outside
- * the page is also what lets the content scripts report only on change
- * instead of re-announcing on a timer, which kept the page awake for good.
+ * badge count and the block list.
  */
 
 const ext = globalThis.browser ?? globalThis.chrome;
 
-/** Hosts already covered by the static content_scripts in the manifest. */
+/** Must match TRUSTED_HOSTS in content.js and page-script.js. */
 const STATIC_HOSTS = ["filmizip.com", "vidmoly.biz"];
 
-/**
- * Firefox reports the manifest's content_script matches from
- * permissions.getAll() alongside real grants. Registering dynamic scripts on
- * them would inject everything into filmizip.com a second time.
- */
-const MANIFEST_ORIGINS = new Set(
-    (ext.runtime.getManifest().content_scripts || []).flatMap((script) => script.matches || [])
-);
+/** Match patterns for the tabs the extension protects. */
+const PROTECTED_TAB_PATTERNS = STATIC_HOSTS.flatMap((host) => [`*://${host}/*`, `*://*.${host}/*`]);
 
-const ISOLATED_ID = "dynamic-isolated";
-const MAIN_ID = "dynamic-main";
+/** Ids of the per-host content scripts registered by versions before 2.2.0. */
+const LEGACY_SCRIPT_IDS = ["dynamic-isolated", "dynamic-main"];
 
 function isCovered(host) {
     return STATIC_HOSTS.some((base) => host === base || host.endsWith(`.${base}`));
 }
 
-function originFor(host) {
-    return `*://${host}/*`;
+function hostOf(url) {
+    try {
+        return new URL(url).hostname;
+    } catch {
+        return "";
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -55,13 +51,9 @@ function originFor(host) {
 /** How many recent blocks the popup lists per tab. */
 const LOG_LIMIT = 25;
 
-/**
- * Stored shape:
- * { host, frames: { [host]: major }, active: string[], blocked,
- *   log: [{ time, host, kind, info }] } - newest first
- */
+/** Stored shape: { host, blocked, log: [{ time, host, kind, info }] } - log newest first. */
 function emptyState() {
-    return { host: "", frames: {}, active: [], blocked: 0, log: [] };
+    return { host: "", blocked: 0, log: [] };
 }
 
 function keyFor(tabId) {
@@ -116,29 +108,20 @@ function renderBadge(tabId, { blocked }) {
 }
 
 // ---------------------------------------------------------------------------
-// Dynamic content scripts
-// ---------------------------------------------------------------------------
-
-async function grantedOrigins() {
-    const { origins = [] } = await ext.permissions.getAll();
-
-    // "*://*/*" is only ever the optional declaration, never something we ask
-    // for as a whole; registering it would defeat the point of this design.
-    return origins.filter(
-        (origin) => origin !== "*://*/*" && origin !== "<all_urls>" && !MANIFEST_ORIGINS.has(origin)
-    );
-}
-
-// ---------------------------------------------------------------------------
 // Network blocking
 //
 // The MAIN-world guard can only disarm an ad script after it has been fetched
 // and has started running. These rules stop the known networks from loading
 // at all, and the guard stays as the second line for everything not listed.
 //
-// The rules only fire for requests made by filmizip, vidmoly and the player
-// hosts the user granted (initiatorDomains), so they do nothing on any other
-// site even though the permission itself is browser-wide.
+// Two copies of the same rules, so they never reach beyond Filmizip:
+//
+// - dynamic rules scoped by initiatorDomains to Filmizip and vidmoly. They
+//   are in place before any tab exists, so a page's very first requests are
+//   covered.
+// - session rules scoped by tabIds to the open Filmizip tabs. Those cover the
+//   rotating player hosts and the ad frames nested inside them, whose
+//   domains cannot be known in advance.
 // ---------------------------------------------------------------------------
 
 /** Kept in step with AD_URL in page-script.js. */
@@ -156,12 +139,12 @@ const AD_NETWORK_DOMAINS = [
     "webls.net"
 ];
 
-/** Click redirectors of affiliate programmes - see rule 5. */
+/** Click redirectors of affiliate programmes - see the "redirector" rule. */
 const AFFILIATE_REDIRECTORS = ["s.click.aliexpress.com"];
 
 /**
  * Everything except main_frame for the network list: opening a page is
- * otherwise the user's own decision. Rule 4 is the one exception.
+ * otherwise the user's own decision. The affiliate rules are the exception.
  */
 const BLOCKED_TYPES = ["script", "sub_frame", "xmlhttprequest", "image", "media", "ping", "websocket", "other"];
 
@@ -172,10 +155,8 @@ const BLOCKED_TYPES = ["script", "sub_frame", "xmlhttprequest", "image", "media"
  */
 const TRACKING_PARAM_RE2 = "[?&](click_?id|zone_?id|sub_?id|spot_?id|campaign_?id|aff(_?id|_[a-z_]+)|pub_?id|btag|s2s\\.[a-z_]+)=";
 
-/** "*://abstream.to/*" -> "abstream.to" */
-function hostFromOrigin(origin) {
-    return origin.replace(/^\*:\/\//, "").replace(/\/\*$/, "").replace(/^\*\./, "");
-}
+/** Session rule ids are the dynamic ids plus this offset. */
+const SESSION_ID_OFFSET = 100;
 
 async function networkBlockingOn() {
     const { enabled, modules } = await ext.storage.local.get(["enabled", "modules"]);
@@ -183,124 +164,73 @@ async function networkBlockingOn() {
     return enabled !== false && modules?.network !== false;
 }
 
-async function wantedNetworkRules() {
-    if (!(await networkBlockingOn())) {
-        return [];
-    }
-
-    const initiatorDomains = [...new Set([...STATIC_HOSTS, ...(await grantedOrigins()).map(hostFromOrigin)])];
+/** The rule set, limited by `scope` (initiatorDomains or tabIds). */
+function networkRules(scope, idOffset = 0) {
     const block = { type: "block" };
+    const rule = (id, condition) => ({ id: id + idOffset, priority: 1, action: block, condition: { ...condition, ...scope } });
 
     return [
-        {
-            // Affiliate click redirectors are only ever an ad, so they are
-            // also refused as a page of their own.
-            id: 5,
-            priority: 1,
-            action: block,
-            condition: {
-                requestDomains: AFFILIATE_REDIRECTORS,
-                initiatorDomains,
-                resourceTypes: ["main_frame", ...BLOCKED_TYPES]
-            }
-        },
-        {
-            id: 1,
-            priority: 1,
-            action: block,
-            condition: { requestDomains: AD_NETWORK_DOMAINS, initiatorDomains, resourceTypes: BLOCKED_TYPES }
-        },
-        {
-            // The vidmoly player's tracker frames, matched as in TRACKER_SRC.
-            id: 2,
-            priority: 1,
-            action: block,
-            condition: { urlFilter: "videocdnmetrika", initiatorDomains, resourceTypes: BLOCKED_TYPES }
-        },
-        {
-            id: 3,
-            priority: 1,
-            action: block,
-            condition: { urlFilter: "f.php?sid=", initiatorDomains, resourceTypes: ["sub_frame"] }
-        },
-        {
-            // A popunder that gets a tab open anyway usually lands on an
-            // affiliate URL (casino sign-ups carrying s2s.req_id, btag, ...),
-            // often after a redirect chain - and every hop of the chain is
-            // checked. A page Filmizip or a player opens with a click id in
-            // it is a paid redirect, never something the user asked for, so
-            // the tab shows a block page instead of the landing page.
-            id: 4,
-            priority: 1,
-            action: block,
-            condition: { regexFilter: TRACKING_PARAM_RE2, initiatorDomains, resourceTypes: ["main_frame", "sub_frame"] }
-        }
+        rule(1, { requestDomains: AD_NETWORK_DOMAINS, resourceTypes: BLOCKED_TYPES }),
+        // The vidmoly player's tracker frames, matched as in TRACKER_SRC.
+        rule(2, { urlFilter: "videocdnmetrika", resourceTypes: BLOCKED_TYPES }),
+        rule(3, { urlFilter: "f.php?sid=", resourceTypes: ["sub_frame"] }),
+        // A popunder that gets a page open anyway usually lands on an
+        // affiliate URL (casino sign-ups carrying s2s.req_id, btag, ...),
+        // often after a redirect chain - and every hop of the chain is
+        // checked. A page opened from Filmizip with a click id in it is a
+        // paid redirect, never something the user asked for.
+        rule(4, { regexFilter: TRACKING_PARAM_RE2, resourceTypes: ["main_frame", "sub_frame"] }),
+        // Affiliate click redirectors are only ever an ad, so they are also
+        // refused as a page of their own.
+        rule(5, { requestDomains: AFFILIATE_REDIRECTORS, resourceTypes: ["main_frame", ...BLOCKED_TYPES] })
     ];
 }
 
 /** Dynamic rules persist across restarts, so the old set is always replaced. */
-async function rebuildNetworkRules() {
+async function rebuildDynamicRules() {
+    const wanted = (await networkBlockingOn()) ? networkRules({ initiatorDomains: STATIC_HOSTS }) : [];
     const existing = await ext.declarativeNetRequest.getDynamicRules();
 
     await ext.declarativeNetRequest.updateDynamicRules({
         removeRuleIds: existing.map((rule) => rule.id),
-        addRules: await wantedNetworkRules()
+        addRules: wanted
     });
 }
 
-// ---------------------------------------------------------------------------
-// Rebuilding
-// ---------------------------------------------------------------------------
+async function protectedTabIds() {
+    const found = await ext.tabs.query({ url: PROTECTED_TAB_PATTERNS });
 
-/**
- * Rebuilds the dynamic registrations from scratch. Re-registering an existing
- * id throws, and registrations persist across restarts, so the previous set is
- * always removed first.
- */
-async function rebuildDynamicScripts() {
+    return found.map((tab) => tab.id).filter((id) => id !== undefined && id >= 0);
+}
+
+async function rebuildSessionRules() {
+    const tabIds = (await networkBlockingOn()) ? await protectedTabIds() : [];
+    const wanted = tabIds.length > 0 ? networkRules({ tabIds }, SESSION_ID_OFFSET) : [];
+    const existing = await ext.declarativeNetRequest.getSessionRules();
+
+    await ext.declarativeNetRequest.updateSessionRules({
+        removeRuleIds: existing.map((rule) => rule.id),
+        addRules: wanted
+    });
+}
+
+/** Versions before 2.2.0 registered content scripts per granted host. */
+async function removeLegacyScripts() {
     try {
-        const existing = await ext.scripting.getRegisteredContentScripts({ ids: [ISOLATED_ID, MAIN_ID] });
+        const existing = await ext.scripting.getRegisteredContentScripts({ ids: LEGACY_SCRIPT_IDS });
 
         if (existing.length > 0) {
             await ext.scripting.unregisterContentScripts({ ids: existing.map((script) => script.id) });
         }
     } catch {
-        // Nothing registered yet.
+        // Nothing registered.
     }
-
-    const matches = await grantedOrigins();
-
-    if (matches.length === 0) {
-        return;
-    }
-
-    await ext.scripting.registerContentScripts([
-        {
-            id: ISOLATED_ID,
-            matches,
-            js: ["content.js"],
-            css: ["style.css"],
-            runAt: "document_start",
-            allFrames: true,
-            persistAcrossSessions: true
-        },
-        {
-            id: MAIN_ID,
-            matches,
-            js: ["page-script.js"],
-            world: "MAIN",
-            runAt: "document_start",
-            allFrames: true,
-            persistAcrossSessions: true
-        }
-    ]);
 }
 
 /**
- * On install the top-level call and onInstalled both fire, and "enable all"
- * grants several hosts in a row. Run concurrently, two rebuilds both
- * unregister and then both register the same ids, and the second one throws.
- * Chaining them makes each rebuild see the previous one's result.
+ * Rule updates run one at a time. Two concurrent rebuilds would both read
+ * the same old rules, both remove them and both add the new set, and the
+ * second add fails on duplicate ids.
  */
 let syncChain = Promise.resolve();
 
@@ -312,21 +242,47 @@ function queueRebuild(step, label) {
     return syncChain;
 }
 
-/** Granted hosts feed both the content scripts and the rules' initiators. */
 function syncAll() {
-    queueRebuild(rebuildDynamicScripts, "content script registration");
-    return queueRebuild(rebuildNetworkRules, "network rule update");
+    queueRebuild(removeLegacyScripts, "legacy script cleanup");
+    queueRebuild(rebuildDynamicRules, "network rule update");
+    return queueRebuild(rebuildSessionRules, "tab rule update");
 }
 
-ext.permissions.onAdded.addListener(syncAll);
-ext.permissions.onRemoved.addListener(syncAll);
+/** Tab events come in bursts (a page load fires several); coalesce them. */
+let tabRulesTimer = 0;
+
+function scheduleTabRules() {
+    clearTimeout(tabRulesTimer);
+    tabRulesTimer = setTimeout(() => queueRebuild(rebuildSessionRules, "tab rule update"), 50);
+}
+
 ext.runtime.onInstalled.addListener(syncAll);
 ext.runtime.onStartup?.addListener(syncAll);
 
 ext.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && ("enabled" in changes || "modules" in changes)) {
-        queueRebuild(rebuildNetworkRules, "network rule update");
+        queueRebuild(rebuildDynamicRules, "network rule update");
+        queueRebuild(rebuildSessionRules, "tab rule update");
     }
+});
+
+function onTabUpdated(tabId, changeInfo) {
+    if (changeInfo.url !== undefined) {
+        scheduleTabRules();
+    }
+}
+
+// Firefox can filter to URL changes, which keeps the event page from waking
+// for every title and favicon update in every tab. Chrome rejects the filter.
+try {
+    ext.tabs.onUpdated.addListener(onTabUpdated, { properties: ["url"] });
+} catch {
+    ext.tabs.onUpdated.addListener(onTabUpdated);
+}
+
+ext.tabs.onRemoved.addListener((tabId) => {
+    ext.storage.session.remove(keyFor(tabId)).catch(() => {});
+    scheduleTabRules();
 });
 
 syncAll();
@@ -335,37 +291,31 @@ syncAll();
 // Messages
 // ---------------------------------------------------------------------------
 
-async function describeTab(tabId) {
-    const state = await readTab(tabId);
-    const entries = new Map(Object.entries(state.frames));
-    const active = new Set(state.active);
+/**
+ * Whether a frame on an unknown host belongs to a Filmizip tab. sender.tab.url
+ * is the top-level address - readable because the extension holds host
+ * access - and the stored host is the fallback.
+ */
+async function frameVerdict(sender) {
+    const tabId = sender.tab?.id;
 
-    if (state.host) {
-        entries.set(state.host, true);
+    if (tabId === undefined) {
+        return { active: false };
     }
 
-    const frames = [];
+    const host = hostOf(sender.tab.url || "") || (await readTab(tabId)).host;
 
-    for (const [host, major] of entries) {
-        frames.push({
-            host,
-            major,
-            covered: isCovered(host),
-            granted: await ext.permissions.contains({ origins: [originFor(host)] }),
-            active: active.has(host),
-            page: host === state.host
-        });
+    if (!isCovered(host)) {
+        return { active: false };
     }
 
-    // The page itself first, then players, then widgets alphabetically.
-    frames.sort(
-        (a, b) =>
-            Number(b.page) - Number(a.page) ||
-            Number(b.major) - Number(a.major) ||
-            a.host.localeCompare(b.host)
-    );
+    try {
+        await ext.scripting.insertCSS({ target: { tabId, frameIds: [sender.frameId ?? 0] }, files: ["style.css"] });
+    } catch {
+        // The frame navigated away meanwhile; the scripts still run.
+    }
 
-    return { host: state.host, blocked: state.blocked, frames, log: state.log };
+    return { active: true };
 }
 
 ext.runtime.onMessage.addListener((message, sender) => {
@@ -375,7 +325,11 @@ ext.runtime.onMessage.addListener((message, sender) => {
 
     // Only the popup asks for state, and it has no sender.tab.
     if (message.type === "getState") {
-        return describeTab(message.tabId);
+        return readTab(message.tabId);
+    }
+
+    if (message.type === "frameVerdict") {
+        return frameVerdict(sender);
     }
 
     const tabId = sender.tab?.id;
@@ -388,6 +342,9 @@ ext.runtime.onMessage.addListener((message, sender) => {
         updateTab(tabId, (state) => {
             Object.assign(state, emptyState(), { host: message.host || "" });
         }).then((state) => state && renderBadge(tabId, state));
+
+        // A Filmizip page just started loading in this tab.
+        scheduleTabRules();
     } else if (message.type === "blocked") {
         updateTab(tabId, (state) => {
             state.blocked += Number(message.count) || 1;
@@ -402,25 +359,7 @@ ext.runtime.onMessage.addListener((message, sender) => {
 
             state.log = [...entries.reverse(), ...state.log].slice(0, LOG_LIMIT);
         }).then((state) => state && renderBadge(tabId, state));
-    } else if (message.type === "announce") {
-        updateTab(tabId, (state) => {
-            if (!state.active.includes(message.host)) {
-                state.active.push(message.host);
-            }
-
-            if (message.top) {
-                state.host = message.host;
-            }
-
-            for (const { host, major } of message.frames || []) {
-                state.frames[host] = state.frames[host] || major;
-            }
-        });
     }
 
     return undefined;
-});
-
-ext.tabs.onRemoved.addListener((tabId) => {
-    ext.storage.session.remove(keyFor(tabId)).catch(() => {});
 });

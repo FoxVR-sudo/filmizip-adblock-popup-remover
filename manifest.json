@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Popup & Overlay Blocker",
   "version": "2.2.0",
-  "description": "Blocks popunder windows, click traps and intrusive ad overlays on filmizip.com and the vidmoly video embeds it loads.",
+  "description": "Blocks popunder windows, click traps and intrusive ad overlays on filmizip.com and every video player it embeds - automatically, with nothing to set up.",
   "author": "FoxVR-sudo",
   "homepage_url": "https://github.com/FoxVR-sudo/filmizip-adblock-popup-remover",
   "icons": {
@@ -11,10 +11,18 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "permissions": ["storage", "scripting", "declarativeNetRequest"],
-  "optional_host_permissions": ["*://*/*"],
+  "permissions": [
+    "storage",
+    "scripting",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "*://*/*"
+  ],
   "background": {
-    "scripts": ["background.js"]
+    "scripts": [
+      "background.js"
+    ]
   },
   "action": {
     "default_title": "Popup & Overlay Blocker",
@@ -34,8 +42,12 @@
         "*://vidmoly.biz/*",
         "*://*.vidmoly.biz/*"
       ],
-      "js": ["content.js"],
-      "css": ["style.css"],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "style.css"
+      ],
       "run_at": "document_start",
       "all_frames": true
     },
@@ -46,7 +58,42 @@
         "*://vidmoly.biz/*",
         "*://*.vidmoly.biz/*"
       ],
-      "js": ["page-script.js"],
+      "js": [
+        "page-script.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "*://*/*"
+      ],
+      "exclude_matches": [
+        "*://filmizip.com/*",
+        "*://*.filmizip.com/*",
+        "*://vidmoly.biz/*",
+        "*://*.vidmoly.biz/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "*://*/*"
+      ],
+      "exclude_matches": [
+        "*://filmizip.com/*",
+        "*://*.filmizip.com/*",
+        "*://vidmoly.biz/*",
+        "*://*.vidmoly.biz/*"
+      ],
+      "js": [
+        "page-script.js"
+      ],
       "world": "MAIN",
       "run_at": "document_start",
       "all_frames": true
@@ -58,7 +105,9 @@
       "strict_min_version": "128.0",
       "update_url": "https://raw.githubusercontent.com/FoxVR-sudo/filmizip-adblock-popup-remover/main/updates.json",
       "data_collection_permissions": {
-        "required": ["none"]
+        "required": [
+          "none"
+        ]
       }
     },
     "gecko_android": {

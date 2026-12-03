@@ -11,10 +11,15 @@
  * (window.open, iframe injection) lives in page-script.js, which runs in the
  * MAIN world - no injection, no remote code.
  *
- * Wrapped in an IIFE because this file is registered both statically (for the
- * known hosts) and dynamically (for hosts the user grants at runtime); the two
- * can overlap, and top-level const declarations would collide on the second
- * run.
+ * Where it runs: Filmizip serves its players from rotating domains, and the
+ * players nest ad frames of yet other domains, so the manifest injects this
+ * into every frame of every site. It does nothing unless it is inside a
+ * Filmizip tab:
+ *
+ * - a top-level page on any other site returns at once, without touching
+ *   the DOM
+ * - a frame on an unknown host asks the background whether its tab is a
+ *   Filmizip tab, and stays inert unless the answer is yes
  */
 (() => {
     const ext = globalThis.browser ?? globalThis.chrome;
@@ -28,6 +33,34 @@
     const HOSTNAME = window.location.hostname;
     const IS_TOP = window.top === window;
     const IS_VIDMOLY = HOSTNAME === "vidmoly.biz" || HOSTNAME.endsWith(".vidmoly.biz");
+
+    /** Must match TRUSTED_HOSTS in page-script.js and STATIC_HOSTS in background.js. */
+    const TRUSTED_HOSTS = ["filmizip.com", "vidmoly.biz"];
+    const IS_TRUSTED = TRUSTED_HOSTS.some((base) => HOSTNAME === base || HOSTNAME.endsWith(`.${base}`));
+
+    // Some other website's own page: nothing to do, not even an attribute.
+    if (IS_TOP && !IS_TRUSTED) {
+        return;
+    }
+
+    /**
+     * Where the browser exposes the frame's ancestors, the top-level site is
+     * known without asking anyone, and a frame on some other website can
+     * leave before doing any work. Elsewhere the background decides.
+     */
+    const ancestors = window.location.ancestorOrigins;
+    const topOrigin = ancestors && ancestors.length > 0 ? ancestors[ancestors.length - 1] : "";
+    const TOP_HOST = (() => {
+        try {
+            return topOrigin ? new URL(topOrigin).hostname : "";
+        } catch {
+            return "";
+        }
+    })();
+
+    if (TOP_HOST && !TRUSTED_HOSTS.some((base) => TOP_HOST === base || TOP_HOST.endsWith(`.${base}`))) {
+        return;
+    }
 
     /**
      * Containers that are unambiguously ad slots. Deliberately narrow:
@@ -71,7 +104,6 @@
     const OVERLAY_HEIGHT_RATIO = 0.4;
 
     const SCAN_THROTTLE_MS = 200;
-    const FRAME_REPORT_MS = 2000;
 
     /** Reported by the MAIN-world script; detail is "kind|info" (Xray-safe string). */
     const BLOCK_EVENT = "popup-blocker:blocked";
@@ -162,105 +194,6 @@
         const src = node.getAttribute?.("src");
 
         return `${node.tagName.toLowerCase()}${id}${cls}${src ? ` src=${src.slice(0, 80)}` : ""}`;
-    }
-
-    /**
-     * Reports the third-party frames embedded here. The player hosts rotate, so
-     * the popup offers whatever is actually loaded rather than a hardcoded list.
-     * Only the src attribute is read - no cross-origin access is involved.
-     *
-     * This runs in every frame, not just the top one: a player frame embeds the
-     * ad network in a further nested frame, and a popunder fired from there is
-     * invisible to us until that host is granted too.
-     */
-    /** Below this an iframe is a share widget or a tracking pixel, not a player. */
-    const PLAYER_MIN_WIDTH = 300;
-    const PLAYER_MIN_HEIGHT = 150;
-
-    /** Video embeds ask for these; share buttons and tracking pixels never do. */
-    const PLAYER_ALLOW = /fullscreen|autoplay|encrypted-media|picture-in-picture/i;
-
-    /**
-     * Size alone is not enough. A player nested inside another frame is often
-     * measured before its container has been laid out, and it then reads as a
-     * widget forever. The permission attributes are declared in the markup, so
-     * they are true regardless of when the measurement happens.
-     */
-    function looksLikePlayer(frame, rect) {
-        if (frame.hasAttribute("allowfullscreen") || PLAYER_ALLOW.test(frame.getAttribute("allow") || "")) {
-            return true;
-        }
-
-        if (rect.width >= PLAYER_MIN_WIDTH && rect.height >= PLAYER_MIN_HEIGHT) {
-            return true;
-        }
-
-        // Fills its own document, whatever that document's size happens to be.
-        return rect.width >= window.innerWidth * 0.5 && rect.height >= window.innerHeight * 0.3;
-    }
-
-    function collectFrames() {
-        const found = new Map();
-
-        for (const frame of document.querySelectorAll("iframe[src]")) {
-            try {
-                const url = new URL(frame.getAttribute("src"), window.location.href);
-
-                if ((url.protocol !== "https:" && url.protocol !== "http:") || url.hostname === HOSTNAME) {
-                    continue;
-                }
-
-                const major = looksLikePlayer(frame, frame.getBoundingClientRect());
-
-                found.set(url.hostname, found.get(url.hostname) || major);
-            } catch {
-                // Relative or malformed src - nothing to offer.
-            }
-        }
-
-        return [...found].map(([host, major]) => ({ host, major }));
-    }
-
-    let lastAnnounce = 0;
-    let lastReport = "";
-    let announceTimer = 0;
-
-    /**
-     * Tells the background which frame this is and what it embeds - but only
-     * when that changed. The background keeps the result in storage.session,
-     * so it survives the event page being unloaded and needs no periodic
-     * refresh; the popup asks for a fresh report when it opens, which is what
-     * catches a frame that was measured before it had been laid out.
-     *
-     * Throttled with a trailing call, so a change that lands inside the
-     * throttle window is still reported once the window ends.
-     */
-    function announce(force = false) {
-        const wait = FRAME_REPORT_MS - (performance.now() - lastAnnounce);
-
-        if (!force && wait > 0) {
-            announceTimer ||= window.setTimeout(() => {
-                announceTimer = 0;
-                announce();
-            }, wait);
-            return;
-        }
-
-        const frames = collectFrames();
-        const report = JSON.stringify([HOSTNAME, IS_TOP, frames]);
-
-        if (!force && report === lastReport) {
-            return;
-        }
-
-        lastAnnounce = performance.now();
-        lastReport = report;
-
-        if (frames.length > 0) {
-            log("frames detected", frames.map(({ host, major }) => `${host}${major ? " (player)" : ""}`).join(", "));
-        }
-
-        send({ type: "announce", host: HOSTNAME, top: IS_TOP, frames });
     }
 
     // -----------------------------------------------------------------------
@@ -419,8 +352,6 @@
             unlockScroll();
             reportBlocked(removed);
         }
-
-        announce();
     }
 
     function requestScan({ full = false, root = null, recheck = false } = {}) {
@@ -519,91 +450,112 @@
         }
     }
 
-    // Start enabled so there is no unblocked window while storage resolves.
-    applyState(false);
-    applyDebug(false);
-    applyModules(null);
+    function start() {
+        // Blocking starts on, so there is no unblocked window while storage resolves.
+        applyState(false);
+        applyDebug(false);
+        applyModules(null);
 
-    if (IS_TOP) {
-        send({ type: "reset", host: HOSTNAME });
+        if (IS_TOP) {
+            send({ type: "reset", host: HOSTNAME });
+        }
+
+        readSettings().then(({ enabled, debug, modules: stored }) => {
+            applyDebug(debug === true);
+            applyModules(stored);
+            applyState(enabled === false);
+            log(`ready on ${HOSTNAME}${IS_TOP ? "" : " (subframe)"}`);
+        });
+
+        ext?.storage?.onChanged?.addListener((changes, area) => {
+            if (area !== "local") {
+                return;
+            }
+
+            if ("debug" in changes) {
+                applyDebug(changes.debug.newValue === true);
+            }
+
+            if ("modules" in changes) {
+                applyModules(changes.modules.newValue);
+            }
+
+            if ("enabled" in changes) {
+                applyState(changes.enabled.newValue === false);
+            }
+        });
+
+        // The MAIN-world script cannot reach runtime.sendMessage, so it reports
+        // each block through a DOM event that this script forwards to the badge.
+        document.addEventListener(BLOCK_EVENT, (event) => {
+            const detail = String(event.detail || "");
+            const split = detail.indexOf("|");
+            const kind = split < 0 ? detail : detail.slice(0, split);
+            const info = split < 0 ? "" : detail.slice(split + 1);
+
+            log(`blocked ${kind}`, info);
+            reportBlocked([{ kind, info }]);
+        });
+
+        const observer = new MutationObserver((mutations) => {
+            for (const mutation of mutations) {
+                if (mutation.type === "childList") {
+                    for (const node of mutation.addedNodes) {
+                        if (node instanceof Element) {
+                            requestScan({ root: node });
+                        }
+                    }
+                } else if (mutation.target === document.documentElement && mutation.attributeName in flags) {
+                    reassertFlag(mutation.attributeName);
+                } else if (mutation.attributeName === "style" && !modules.overlays) {
+                    // Players rewrite inline styles many times a second; only the
+                    // overlay heuristic cares about them.
+                    continue;
+                } else if (mutation.target instanceof Element) {
+                    requestScan({ root: mutation.target, recheck: true });
+                }
+            }
+        });
+
+        observer.observe(document.documentElement, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["class", "id", "src", "style", ...Object.keys(flags)]
+        });
+
+        // Popunder overlays sometimes appear on the first click without a DOM
+        // change the observer would catch; the throttle keeps this cheap.
+        document.addEventListener("click", () => requestScan({ full: true }), true);
+        window.addEventListener("load", () => requestScan({ full: true }), { once: true });
     }
 
-    readSettings().then(({ enabled, debug, modules: stored }) => {
-        applyDebug(debug === true);
-        applyModules(stored);
-        applyState(enabled === false);
-        log(`ready on ${HOSTNAME}${IS_TOP ? "" : " (subframe)"}`);
-        announce(true);
-    });
+    // -----------------------------------------------------------------------
+    // Start-up
+    // -----------------------------------------------------------------------
 
-    // The popup asks every frame of the tab for a fresh report when it opens.
-    ext?.runtime?.onMessage?.addListener((message) => {
-        if (message?.type === "announceNow") {
-            announce(true);
-        }
+    if (IS_TRUSTED) {
+        start();
+        return;
+    }
 
-        return undefined;
-    });
+    /**
+     * A frame on a host we cannot name in advance - a rotating player, or an
+     * ad frame inside one. The MAIN-world guard here treats a missing
+     * data-popup-blocker as "off", so nothing is blocked until the background
+     * confirms that this frame sits in a Filmizip tab; it then also injects
+     * style.css into this frame. A player's popunder needs a click, which
+     * comes long after this round trip.
+     */
+    (async () => {
+        try {
+            const verdict = await ext.runtime.sendMessage({ type: "frameVerdict" });
 
-    ext?.storage?.onChanged?.addListener((changes, area) => {
-        if (area !== "local") {
-            return;
-        }
-
-        if ("debug" in changes) {
-            applyDebug(changes.debug.newValue === true);
-        }
-
-        if ("modules" in changes) {
-            applyModules(changes.modules.newValue);
-        }
-
-        if ("enabled" in changes) {
-            applyState(changes.enabled.newValue === false);
-        }
-    });
-
-    // The MAIN-world script cannot reach runtime.sendMessage, so it reports
-    // each block through a DOM event that this script forwards to the badge.
-    document.addEventListener(BLOCK_EVENT, (event) => {
-        const detail = String(event.detail || "");
-        const split = detail.indexOf("|");
-        const kind = split < 0 ? detail : detail.slice(0, split);
-        const info = split < 0 ? "" : detail.slice(split + 1);
-
-        log(`blocked ${kind}`, info);
-        reportBlocked([{ kind, info }]);
-    });
-
-    const observer = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-            if (mutation.type === "childList") {
-                for (const node of mutation.addedNodes) {
-                    if (node instanceof Element) {
-                        requestScan({ root: node });
-                    }
-                }
-            } else if (mutation.target === document.documentElement && mutation.attributeName in flags) {
-                reassertFlag(mutation.attributeName);
-            } else if (mutation.attributeName === "style" && !modules.overlays) {
-                // Players rewrite inline styles many times a second; only the
-                // overlay heuristic cares about them.
-                continue;
-            } else if (mutation.target instanceof Element) {
-                requestScan({ root: mutation.target, recheck: true });
+            if (verdict?.active) {
+                start();
             }
+        } catch {
+            // No background (extension reloading) - stay inert.
         }
-    });
-
-    observer.observe(document.documentElement, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ["class", "id", "src", "style", ...Object.keys(flags)]
-    });
-
-    // Popunder overlays sometimes appear on the first click without a DOM
-    // change the observer would catch; the throttle keeps this cheap.
-    document.addEventListener("click", () => requestScan({ full: true }), true);
-    window.addEventListener("load", () => requestScan({ full: true }), { once: true });
+    })();
 })();
