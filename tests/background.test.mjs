@@ -238,3 +238,17 @@ test("leaves new tabs alone when the switch is off", async () => {
 
     assert.deepEqual(state.closedTabs, []);
 });
+
+test("closes an ad tab even when Firefox does not name its opener (noopener links)", async () => {
+    const { api, listeners, state } = fakeBackgroundApi({ tabs: [FILMIZIP_TAB] });
+
+    startBackground(api);
+
+    // tabs.onCreated without openerTabId, as Firefox reports a noopener tab;
+    // webNavigation names the source.
+    listeners.tabCreated.forEach((fn) => fn({ id: 21, url: "about:blank" }));
+    listeners.navigationTarget.forEach((fn) => fn({ tabId: 21, sourceTabId: 7, sourceFrameId: 4, url: "https://best.aliexpress.com/" }));
+
+    await waitFor(() => state.closedTabs.length === 1);
+    assert.deepEqual(state.closedTabs, [21]);
+});

@@ -172,3 +172,20 @@ test("leaves a small invisible link alone", async () => {
 
     assert.equal(click(win, link).defaultPrevented, false);
 });
+
+test("re-defuses an invisible link whose style the page rewrote", async () => {
+    const { win } = loadContentScript();
+
+    await tick(10);
+
+    const link = overlayLink(win);
+
+    await tick(300);
+    assert.equal(link.style.pointerEvents, "none");
+
+    // The ad script re-arms the trap.
+    link.setAttribute("style", "opacity:0");
+    await tick(300);
+
+    assert.equal(link.style.pointerEvents, "none");
+});

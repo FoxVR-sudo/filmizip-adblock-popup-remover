@@ -467,15 +467,50 @@
         return rect.width >= window.innerWidth * 0.5 && rect.height >= window.innerHeight * 0.3;
     }
 
+    const SAME_FRAME_TARGETS = new Set(["", "_self"]);
+
+    const isTrustedHost = (host) => TRUSTED_HOSTS.some((base) => host === base || host.endsWith(`.${base}`));
+
     /**
-     * Programmatic navigation to a new tab. Only refused when the destination
-     * itself looks like an ad: sites legitimately build an anchor and call
-     * .click() on it for downloads and mirror links, and blocking those on the
-     * strength of "cross-origin _blank" alone breaks real features.
+     * Why a navigation started by script, not by the user's own click on a
+     * link, should be refused - or null to let it through.
+     *
+     * Ad and affiliate destinations are refused wherever they go. Beyond
+     * that, a script opening *another site* in a new tab is what an invisible
+     * click-catcher does: a transparent div over the player whose handler
+     * builds a link and calls .click() on it, with a destination as plain as
+     * https://best.aliexpress.com/. Navigating the frame itself, or opening
+     * this site or Filmizip, is left alone - sites build links in script for
+     * their own pages and downloads all the time.
      */
-    function shouldBlockSynthetic(href) {
-        return AD_URL.test(String(href)) || TRACKING_PARAM.test(String(href));
+    function syntheticBlockReason(href, target) {
+        const text = String(href || "");
+
+        if (AD_URL.test(text) || TRACKING_PARAM.test(text)) {
+            return "ad destination";
+        }
+
+        let url;
+
+        try {
+            url = new URL(text, window.location.href);
+        } catch {
+            return null;
+        }
+
+        if ((url.protocol !== "http:" && url.protocol !== "https:") || url.hostname === HOSTNAME || isTrustedHost(url.hostname)) {
+            return null;
+        }
+
+        const where = String(target || "").toLowerCase();
+
+        if (SAME_FRAME_TARGETS.has(where) || ((where === "_top" || where === "_parent") && window.top === window)) {
+            return null;
+        }
+
+        return "script opening another site";
     }
+
 
     /**
      * Circuit breaker.
@@ -568,30 +603,64 @@
         const anchorProto = win.HTMLAnchorElement.prototype;
         const nativeAnchorClick = anchorProto.click;
 
-        anchorProto.click = function anchorClickPatched(...args) {
-            const href = this.getAttribute("href") || "";
-
-            if (isActive("synthetic") && shouldBlockSynthetic(href)) {
-                reportBlocked("synthetic anchor click", href.slice(0, 120));
-                return undefined;
+        /** Reports and returns true when the anchor's navigation is refused. */
+        function refuseAnchor(anchor, how) {
+            if (!isActive("synthetic")) {
+                return false;
             }
 
-            return nativeAnchorClick.apply(this, args);
+            const href = anchor.getAttribute("href") || "";
+            const reason = syntheticBlockReason(href, anchor.getAttribute("target"));
+
+            if (!reason) {
+                return false;
+            }
+
+            reportBlocked(how, `${href.slice(0, 120)} (${reason})`);
+            return true;
+        }
+
+        anchorProto.click = function anchorClickPatched(...args) {
+            return refuseAnchor(this, "synthetic anchor click") ? undefined : nativeAnchorClick.apply(this, args);
+        };
+
+        /**
+         * anchor.dispatchEvent(new MouseEvent("click")) follows the link just
+         * like anchor.click(), including on a link that was never attached to
+         * the page, where no listener could see the event.
+         */
+        const eventTargetProto = win.EventTarget.prototype;
+        const nativeDispatch = eventTargetProto.dispatchEvent;
+
+        eventTargetProto.dispatchEvent = function dispatchEventPatched(event, ...rest) {
+            if (event?.type === "click" && this?.localName === "a" && refuseAnchor(this, "synthetic click event")) {
+                return false;
+            }
+
+            return nativeDispatch.call(this, event, ...rest);
         };
 
         const formProto = win.HTMLFormElement.prototype;
-        const nativeFormSubmit = formProto.submit;
 
-        formProto.submit = function formSubmitPatched(...args) {
-            const action = this.getAttribute("action") || "";
+        for (const method of ["submit", "requestSubmit"]) {
+            const native = formProto[method];
 
-            if (isActive("synthetic") && shouldBlockSynthetic(action)) {
-                reportBlocked("form popunder", action.slice(0, 120));
-                return undefined;
+            if (typeof native !== "function") {
+                continue;
             }
 
-            return nativeFormSubmit.apply(this, args);
-        };
+            formProto[method] = function formSubmitPatched(...args) {
+                const action = this.getAttribute("action") || "";
+                const reason = isActive("synthetic") && syntheticBlockReason(action, this.getAttribute("target"));
+
+                if (reason) {
+                    reportBlocked("form popunder", `${action.slice(0, 120)} (${reason})`);
+                    return undefined;
+                }
+
+                return native.apply(this, args);
+            };
+        }
     }
 
     // ---------------------------------------------------------------------

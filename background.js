@@ -332,22 +332,29 @@ async function isProtectedTab(tabId) {
  * arrive before they finish; an address that comes in meanwhile is held and
  * judged once the check is done.
  */
-async function onTabCreated(tab) {
-    if (tab.openerTabId === undefined) {
+async function watchNewTab(tabId, opener, url) {
+    if (opener === undefined || opener < 0) {
         return;
     }
 
-    const entry = { opener: tab.openerTabId, created: Date.now(), checked: false, heldUrl: "" };
+    // Both tabs.onCreated and webNavigation can report the same tab; the
+    // second report only contributes its address.
+    if (watchedTabs.has(tabId)) {
+        judgeNewTab(tabId, url);
+        return;
+    }
 
-    watchedTabs.set(tab.id, entry);
+    const entry = { opener, created: Date.now(), checked: false, heldUrl: "" };
 
-    if (!(await isProtectedTab(tab.openerTabId)) || !(await closeAdTabsOn())) {
-        watchedTabs.delete(tab.id);
+    watchedTabs.set(tabId, entry);
+
+    if (!(await isProtectedTab(opener)) || !(await closeAdTabsOn())) {
+        watchedTabs.delete(tabId);
         return;
     }
 
     entry.checked = true;
-    judgeNewTab(tab.id, entry.heldUrl || tab.pendingUrl || tab.url || "");
+    judgeNewTab(tabId, entry.heldUrl || url);
 }
 
 /**
@@ -402,7 +409,17 @@ function judgeNewTab(tabId, url) {
 }
 
 ext.tabs.onCreated.addListener((tab) => {
-    onTabCreated(tab).catch(() => {});
+    watchNewTab(tab.id, tab.openerTabId, tab.pendingUrl || tab.url || "").catch(() => {});
+});
+
+/**
+ * The reliable source. Firefox leaves tabs.onCreated's openerTabId empty for
+ * a tab opened by a rel="noopener" link - which every target="_blank" link is
+ * by default now - so the tab an invisible link opens would go unwatched.
+ * webNavigation always names the tab and frame the navigation came from.
+ */
+ext.webNavigation?.onCreatedNavigationTarget.addListener((details) => {
+    watchNewTab(details.tabId, details.sourceTabId, details.url || "").catch(() => {});
 });
 
 ext.tabs.onRemoved.addListener((tabId) => {

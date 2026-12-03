@@ -21,9 +21,11 @@ Current release: `2.2.0`
 - guards `window.open` in every same-origin frame and the legacy
   three-argument `document.open`, so a popunder cannot fetch a clean
   `window.open` from a freshly inserted `about:blank` iframe
-- blocks synthetic navigation to ad and affiliate URLs via `anchor.click()`
-  and `form.submit()`, the paths a popunder falls back to once `window.open`
-  is taken away (on by default, its own switch)
+- blocks navigation started by script instead of by your click -
+  `anchor.click()`, a dispatched click event, `form.submit()` - when it goes
+  to an ad or affiliate URL, or opens another site in a new tab. That is what
+  an invisible click-catcher over the player does: it builds a link in script
+  and clicks it for you.
 - stops known ad networks (PopAds, Propeller, DoubleClick, ...) from loading
   at all, inside Filmizip tabs
 - removes ad slots and full-screen ad interstitials injected at runtime
@@ -127,8 +129,10 @@ redirect, rewrite or log a request.
 
 It holds access to all sites (`host_permissions: ["*://*/*"]`) because the
 players it protects live on domains that change every few weeks. It uses that
-access for two things only: to run inside frames of Filmizip tabs, and to read
-a tab's address to tell whether it is a Filmizip tab. On every other site the
+access for three things only: to run inside frames of Filmizip tabs, to read
+a tab's address to tell whether it is a Filmizip tab, and - with
+`webNavigation` - to see which tab opened a new one, so an ad tab opened from
+Filmizip can be closed. On every other site the
 scripts exit before doing anything. Access can be withdrawn in `about:addons`;
 the popup then says the players are unprotected and offers it back.
 
@@ -203,8 +207,8 @@ announces a version, and the `.xpi` sitting next to it *is* that version.
 A release that adds a permission does not update silently. Firefox holds it
 and shows a notice in the ☰ menu until the user accepts the new permission;
 until then they stay on the previous version. `2.2.0` is such a release - it
-adds `declarativeNetRequest` and access to all sites - so mention it wherever
-users get release news.
+adds `declarativeNetRequest`, `webNavigation` and access to all sites - so
+mention it wherever users get release news.
 
 Publishing a GitHub release as well is optional and changes nothing - the
 download link and the update check both read from the default branch, not from

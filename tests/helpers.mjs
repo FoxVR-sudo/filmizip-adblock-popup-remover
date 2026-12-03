@@ -128,7 +128,7 @@ export function loadContentScriptInFrame(verdict) {
  */
 export function fakeBackgroundApi({ session = {}, local = {}, tabs = [], legacyScripts = [] } = {}) {
     const jitter = () => tick(Math.random() * 5);
-    const listeners = { message: [], installed: [], storage: [], tabUpdated: [], tabRemoved: [], tabCreated: [] };
+    const listeners = { message: [], installed: [], storage: [], tabUpdated: [], tabRemoved: [], tabCreated: [], navigationTarget: [] };
     const state = {
         session,
         local,
@@ -195,6 +195,9 @@ export function fakeBackgroundApi({ session = {}, local = {}, tabs = [], legacyS
                 await jitter();
                 state.insertedCss.push({ ...target, files });
             }
+        },
+        webNavigation: {
+            onCreatedNavigationTarget: { addListener: (fn) => listeners.navigationTarget.push(fn) }
         },
         declarativeNetRequest: {
             getDynamicRules: dynamicRules.get,

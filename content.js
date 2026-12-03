@@ -569,14 +569,37 @@
         anchor.dataset.popupBlockerDefused = "";
     }
 
+    /**
+     * Ad scripts re-arm their traps: they rewrite the link's style, which
+     * wipes our pointer-events, or swap in a fresh link a moment after the
+     * first click. So a link already defused is checked again whenever its
+     * pointer-events are no longer ours, and reported only the first time.
+     */
     function defuseTrapsIn(roots) {
         const found = [];
 
         eachMatch(roots, "a[href]", (anchor) => {
-            if (anchor.isConnected && !("popupBlockerDefused" in anchor.dataset) && isInvisibleTrap(anchor)) {
+            if (!anchor.isConnected) {
+                return;
+            }
+
+            const seen = "popupBlockerDefused" in anchor.dataset;
+
+            if (seen && anchor.style.getPropertyValue("pointer-events") === "none") {
+                return;
+            }
+
+            if (!isInvisibleTrap(anchor)) {
+                return;
+            }
+
+            defuse(anchor);
+
+            if (!seen) {
                 log("defused invisible link", anchor.href);
-                defuse(anchor);
                 found.push({ kind: "invisible link", info: anchor.href });
+            } else {
+                log("re-defused invisible link", anchor.href);
             }
         });
 
@@ -710,7 +733,10 @@
                     }
                 } else if (mutation.target === document.documentElement && mutation.attributeName in flags) {
                     reassertFlag(mutation.attributeName);
-                } else if (mutation.attributeName === "style" && !modules.overlays) {
+                } else if (mutation.attributeName === "style" && mutation.target.localName === "a" && modules.traps) {
+                // A trap re-armed by rewriting its style.
+                requestScan({ root: mutation.target });
+            } else if (mutation.attributeName === "style" && !modules.overlays) {
                     // Players rewrite inline styles many times a second; only the
                     // overlay heuristic cares about them.
                     continue;
@@ -724,7 +750,7 @@
             childList: true,
             subtree: true,
             attributes: true,
-            attributeFilter: ["class", "id", "src", "style", ...Object.keys(flags)]
+            attributeFilter: ["class", "id", "src", "href", "style", ...Object.keys(flags)]
         });
 
         // Popunder overlays sometimes appear on the first click without a DOM

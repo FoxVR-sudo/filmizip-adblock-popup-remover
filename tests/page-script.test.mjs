@@ -121,3 +121,37 @@ test("leaves another website's own page completely untouched", () => {
     assert.notEqual(win.open(AD), null);
     assert.deepEqual(opened, [AD]);
 });
+
+function scriptedLink(win, href, target = "_blank") {
+    const link = win.document.createElement("a");
+
+    link.href = href;
+    link.target = target;
+    return link;
+}
+
+test("blocks a click-catcher's scripted link to a plain shop page", () => {
+    const { win, blocked } = loadPageScript();
+
+    scriptedLink(win, "https://best.aliexpress.com/").click();
+
+    assert.match(blocked[0], /^synthetic anchor click\|.*script opening another site/);
+});
+
+test("blocks the same link fired through dispatchEvent", () => {
+    const { win, blocked } = loadPageScript();
+    const link = scriptedLink(win, "https://best.aliexpress.com/");
+    const result = link.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }));
+
+    assert.equal(result, false);
+    assert.match(blocked[0], /^synthetic click event\|/);
+});
+
+test("lets scripts open Filmizip's own pages and navigate the frame itself", () => {
+    const { win, blocked } = loadPageScript();
+
+    scriptedLink(win, "#own-page").click();
+    scriptedLink(win, "https://cdn.example/file.mp4", "_self").dispatchEvent(new win.MouseEvent("click"));
+
+    assert.deepEqual(blocked, []);
+});
