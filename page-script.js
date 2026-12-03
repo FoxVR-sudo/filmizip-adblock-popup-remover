@@ -15,7 +15,14 @@
 
     /** Must match TRUSTED_HOSTS in content.js. */
     const TRUSTED_HOSTS = ["filmizip.com", "vidmoly.biz"];
-    const IS_TRUSTED = TRUSTED_HOSTS.some((base) => HOSTNAME === base || HOSTNAME.endsWith(`.${base}`));
+
+    /**
+     * A site the user added from the popup: the background registers this
+     * script for it a second time, behind site-marker.js. A page that sets
+     * the flag itself only switches the blocker on against its own ads.
+     */
+    const IS_USER_SITE = window.top === window && window.__popupBlockerUserSite__ === true;
+    const IS_TRUSTED = IS_USER_SITE || TRUSTED_HOSTS.some((base) => HOSTNAME === base || HOSTNAME.endsWith(`.${base}`));
 
     // The manifest injects this into every frame of every site, because the
     // players' hosts rotate. Some other website's own page is left alone
@@ -24,24 +31,10 @@
         return;
     }
 
-    /**
-     * Where the browser exposes the frame's ancestors, the top-level site is
-     * known without asking anyone, and a frame on some other website can
-     * leave before doing any work. Elsewhere the background decides.
-     */
-    const ancestors = window.location.ancestorOrigins;
-    const topOrigin = ancestors && ancestors.length > 0 ? ancestors[ancestors.length - 1] : "";
-    const TOP_HOST = (() => {
-        try {
-            return topOrigin ? new URL(topOrigin).hostname : "";
-        } catch {
-            return "";
-        }
-    })();
-
-    if (TOP_HOST && !TRUSTED_HOSTS.some((base) => TOP_HOST === base || TOP_HOST.endsWith(`.${base}`))) {
-        return;
-    }
+    // A frame on an unknown host installs its guards switched off and waits
+    // for the content script, which asks the background whether the tab is a
+    // protected one. location.ancestorOrigins cannot settle that here: the
+    // user's sites are only known to the background.
 
     const INSTALL_FLAG = "__popupBlockerInstalled__";
 

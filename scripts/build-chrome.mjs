@@ -16,7 +16,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = join(root, "build", "chrome");
 
 /** Everything that ships in the package; README, LICENSE etc. stay out. */
-const SOURCES = ["icons", "popup", "background.js", "content.js", "page-script.js", "style.css"];
+const SOURCES = ["icons", "popup", "background.js", "content.js", "page-script.js", "site-marker.js", "style.css"];
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });

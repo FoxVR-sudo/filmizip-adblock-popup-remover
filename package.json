@@ -1,7 +1,7 @@
 {
   "name": "popup-overlay-blocker",
-  "version": "2.2.0",
-  "description": "Blocks popunder windows, click traps and intrusive ad overlays on filmizip.com and every video player it embeds - automatically, with nothing to set up.",
+  "version": "2.3.0",
+  "description": "Blocks popunder windows, click traps and intrusive ad overlays on filmizip.com and every video player it embeds - automatically. Add any other film site with one click.",
   "private": true,
   "license": "MIT",
   "author": "FoxVR-sudo",

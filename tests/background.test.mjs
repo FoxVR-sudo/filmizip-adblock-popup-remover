@@ -269,3 +269,73 @@ test("closes an ad tab even when Firefox does not name its opener (noopener link
     await waitFor(() => state.closedTabs.length === 1);
     assert.deepEqual(state.closedTabs, [21]);
 });
+
+const USER_TAB = { id: 11, url: "https://www.films.example/watch/1" };
+
+test("adding a site from the popup protects it like Filmizip", async () => {
+    const { api, listeners, state } = fakeBackgroundApi({ tabs: [FILMIZIP_TAB, USER_TAB, OTHER_TAB] });
+
+    startBackground(api);
+
+    const result = await dispatch(listeners, { type: "setSite", host: "www.films.example", on: true }, {});
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(state.local.sites, ["films.example"]);
+
+    // Scripts registered for that site only, each behind the marker.
+    const [isolated, main] = state.registeredScripts;
+
+    assert.deepEqual(isolated.matches, ["*://films.example/*", "*://*.films.example/*"]);
+    assert.deepEqual(isolated.js, ["site-marker.js", "content.js"]);
+    assert.deepEqual(main.js, ["site-marker.js", "page-script.js"]);
+    assert.equal(main.world, "MAIN");
+
+    // Network rules and tab rules reach it.
+    await waitFor(() => state.rules.length === 7 && state.sessionRules[0]?.condition.tabIds.length === 2);
+    assert.deepEqual(state.rules[0].condition.initiatorDomains, ["filmizip.com", "vidmoly.biz", "films.example"]);
+    assert.deepEqual([...state.sessionRules[0].condition.tabIds].sort((a, b) => a - b), [7, 11]);
+
+    // Its player frames activate.
+    const verdict = await dispatch(listeners, { type: "frameVerdict" }, { tab: USER_TAB, frameId: 2 });
+
+    assert.equal(verdict.active, true);
+
+    // Its ad tabs are closed.
+    await openTab(listeners, 11, "https://best.aliexpress.com/", 30);
+    await waitFor(() => state.closedTabs.length === 1);
+    assert.deepEqual(state.closedTabs, [30]);
+});
+
+test("removing a site takes all of that back", async () => {
+    const { api, listeners, state } = fakeBackgroundApi({ tabs: [USER_TAB], local: { sites: ["films.example"] } });
+
+    startBackground(api);
+    await waitFor(() => state.registeredScripts.length === 2);
+
+    await dispatch(listeners, { type: "setSite", host: "films.example", on: false }, {});
+
+    assert.deepEqual(state.local.sites, []);
+    assert.deepEqual(state.registeredScripts, []);
+
+    const verdict = await dispatch(listeners, { type: "frameVerdict" }, { tab: USER_TAB, frameId: 2 });
+
+    assert.equal(verdict.active, false);
+});
+
+test("a page can never add a site, and junk is refused", async () => {
+    const { api, listeners, state } = fakeBackgroundApi();
+
+    startBackground(api);
+
+    // Sent from a content script: there is a sender.tab.
+    assert.equal(dispatch(listeners, { type: "setSite", host: "evil.example", on: true }), undefined);
+
+    for (const host of ["", "localhost", "a b.example", "filmizip.com", "x.filmizip.com", "*.example"]) {
+        const result = await dispatch(listeners, { type: "setSite", host, on: true }, {});
+
+        assert.equal(result.ok, false, host);
+    }
+
+    await tick(20);
+    assert.equal(state.local.sites, undefined);
+});

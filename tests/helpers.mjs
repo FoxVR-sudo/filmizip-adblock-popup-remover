@@ -38,7 +38,7 @@ export async function waitFor(predicate, timeout = 5000) {
  * A page with page-script.js installed. `opened` records every call that got
  * past the guard to the "native" window.open, `blocked` every block event.
  */
-export function loadPageScript(url = "https://filmizip.com/film/1") {
+export function loadPageScript(url = "https://filmizip.com/film/1", { userSite = false } = {}) {
     const dom = new JSDOM("<!doctype html><html><body></body></html>", {
         url,
         runScripts: "outside-only",
@@ -55,6 +55,10 @@ export function loadPageScript(url = "https://filmizip.com/film/1") {
         return {};
     };
 
+    if (userSite) {
+        win.eval(source("site-marker.js"));
+    }
+
     win.eval(source("page-script.js"));
     win.document.addEventListener("popup-blocker:blocked", (event) => blocked.push(event.detail));
 
@@ -62,7 +66,7 @@ export function loadPageScript(url = "https://filmizip.com/film/1") {
 }
 
 /** A page with content.js installed and a minimal fake extension API. */
-export function loadContentScript(stored = {}, url = "https://filmizip.com/") {
+export function loadContentScript(stored = {}, url = "https://filmizip.com/", { userSite = false } = {}) {
     const dom = new JSDOM("<!doctype html><html><body></body></html>", { url, runScripts: "outside-only" });
     const win = dom.window;
     const sent = [];
@@ -79,6 +83,10 @@ export function loadContentScript(stored = {}, url = "https://filmizip.com/") {
             onChanged: { addListener() {} }
         }
     };
+
+    if (userSite) {
+        win.eval(source("site-marker.js"));
+    }
 
     win.eval(source("content.js"));
 
@@ -134,6 +142,7 @@ export function fakeBackgroundApi({ session = {}, local = {}, tabs = [], legacyS
         local,
         tabs,
         registered: [...legacyScripts],
+        registeredScripts: [],
         badge: {},
         rules: [],
         sessionRules: [],
@@ -190,6 +199,19 @@ export function fakeBackgroundApi({ session = {}, local = {}, tabs = [], legacyS
             async unregisterContentScripts({ ids }) {
                 await jitter();
                 state.registered = state.registered.filter((id) => !ids.includes(id));
+                state.registeredScripts = state.registeredScripts.filter((script) => !ids.includes(script.id));
+            },
+            async registerContentScripts(scripts) {
+                await jitter();
+
+                for (const script of scripts) {
+                    if (state.registered.includes(script.id)) {
+                        throw new Error(`Duplicate script id ${script.id}`);
+                    }
+                }
+
+                state.registered.push(...scripts.map((script) => script.id));
+                state.registeredScripts.push(...structuredClone(scripts));
             },
             async insertCSS({ target, files }) {
                 await jitter();
@@ -211,6 +233,11 @@ export function fakeBackgroundApi({ session = {}, local = {}, tabs = [], legacyS
                 async get(keys) {
                     await jitter();
                     return Object.fromEntries(keys.filter((key) => key in state.local).map((key) => [key, state.local[key]]));
+                },
+                async set(items) {
+                    await jitter();
+                    state.local = { ...state.local, ...structuredClone(items) };
+                    listeners.storage.forEach((fn) => fn(Object.fromEntries(Object.keys(items).map((key) => [key, {}])), "local"));
                 }
             },
             session: {

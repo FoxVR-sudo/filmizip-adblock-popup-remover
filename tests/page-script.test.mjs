@@ -155,3 +155,10 @@ test("lets scripts open Filmizip's own pages and navigate the frame itself", () 
 
     assert.deepEqual(blocked, []);
 });
+
+test("guards a site the user added, just like Filmizip", () => {
+    const { win, opened } = loadPageScript("https://films.example/watch/1", { userSite: true });
+
+    assert.equal(win.open(AD), null);
+    assert.deepEqual(opened, []);
+});

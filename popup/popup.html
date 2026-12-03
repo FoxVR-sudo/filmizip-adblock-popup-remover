@@ -15,6 +15,8 @@
 
     <p class="status" id="status"></p>
 
+    <button type="button" id="site-toggle" class="wide primary" hidden></button>
+
     <div class="alert" id="permission" hidden>
         <p>Blocking needs access to the video players Filmizip embeds.</p>
         <button type="button" id="grant" class="wide primary">Allow access</button>
@@ -91,6 +93,10 @@
             <span>Log to console</span>
         </label>
         <p class="note">Prints every blocked and allowed item to the page console (F12). Reload after switching on.</p>
+
+        <h2>Your sites</h2>
+        <ul class="sites" id="sites"></ul>
+        <p class="note" id="sites-hint">Filmizip is always protected. Add another site with the button at the top while you are on it.</p>
     </details>
 
     <footer class="signature">
