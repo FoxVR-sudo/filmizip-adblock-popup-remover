@@ -92,3 +92,14 @@ test("refuses window.open without a user gesture even when same-origin", () => {
     assert.deepEqual(opened, []);
     assert.match(blocked[0], /no user gesture/);
 });
+
+test("blocks a scripted click on a casino sign-up carrying s2s tracking", () => {
+    const { win, blocked } = loadPageScript();
+    const link = win.document.createElement("a");
+
+    link.href = "https://casino.example/registration?token_name=abc&s2s.req_id=123";
+    link.target = "_blank";
+    link.click();
+
+    assert.ok(blocked.some((detail) => detail.startsWith("synthetic anchor click|")));
+});

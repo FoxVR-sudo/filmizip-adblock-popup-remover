@@ -82,9 +82,13 @@
 
     /**
      * Affiliate tracking parameters. A link carrying a click id is a paid
-     * redirect, whatever the host is called.
+     * redirect, whatever the host is called. "s2s.*" is server-to-server
+     * postback tracking and "btag" the betting affiliates' tag - both seen on
+     * casino registration pages that leaked through as popunders.
+     *
+     * Kept in step with TRACKING_PARAM_RE2 in background.js.
      */
-    const TRACKING_PARAM = /[?&](click_?id|zone_?id|sub_?id|spot_?id|campaign_?id|aff_?id|pub_?id)=/i;
+    const TRACKING_PARAM = /[?&](click_?id|zone_?id|sub_?id|spot_?id|campaign_?id|aff_?id|pub_?id|btag|s2s\.[a-z_]+)=/i;
 
     function isCrossOrigin(url) {
         try {

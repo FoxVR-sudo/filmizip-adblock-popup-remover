@@ -156,8 +156,18 @@ const AD_NETWORK_DOMAINS = [
     "webls.net"
 ];
 
-/** Everything except main_frame: a top-level navigation is the user's own. */
+/**
+ * Everything except main_frame for the network list: opening a page is
+ * otherwise the user's own decision. Rule 4 is the one exception.
+ */
 const BLOCKED_TYPES = ["script", "sub_frame", "xmlhttprequest", "image", "media", "ping", "websocket", "other"];
+
+/**
+ * TRACKING_PARAM from page-script.js in RE2 syntax, which is what
+ * declarativeNetRequest regexFilter accepts. Matching is case-insensitive by
+ * default.
+ */
+const TRACKING_PARAM_RE2 = "[?&](click_?id|zone_?id|sub_?id|spot_?id|campaign_?id|aff_?id|pub_?id|btag|s2s\\.[a-z_]+)=";
 
 /** "*://abstream.to/*" -> "abstream.to" */
 function hostFromOrigin(origin) {
@@ -197,6 +207,18 @@ async function wantedNetworkRules() {
             priority: 1,
             action: block,
             condition: { urlFilter: "f.php?sid=", initiatorDomains, resourceTypes: ["sub_frame"] }
+        },
+        {
+            // A popunder that gets a tab open anyway usually lands on an
+            // affiliate URL (casino sign-ups carrying s2s.req_id, btag, ...),
+            // often after a redirect chain - and every hop of the chain is
+            // checked. A page Filmizip or a player opens with a click id in
+            // it is a paid redirect, never something the user asked for, so
+            // the tab shows a block page instead of the landing page.
+            id: 4,
+            priority: 1,
+            action: block,
+            condition: { regexFilter: TRACKING_PARAM_RE2, initiatorDomains, resourceTypes: ["main_frame", "sub_frame"] }
         }
     ];
 }

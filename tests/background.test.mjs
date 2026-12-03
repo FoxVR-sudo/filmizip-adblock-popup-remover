@@ -58,7 +58,7 @@ test("overlapping permission events never register the same script twice", async
         listener();
     }
 
-    await waitFor(() => state.registered.length === 2 && state.rules.length === 3);
+    await waitFor(() => state.registered.length === 2 && state.rules.length === 4);
     // Let any racing rebuild finish, so a duplicate-id error would show up.
     await tick(100);
 
@@ -75,15 +75,25 @@ test("blocks ad networks only for requests from Filmizip and granted players", a
     });
 
     startBackground(api);
-    await waitFor(() => state.rules.length === 3);
+    await waitFor(() => state.rules.length === 4);
 
     for (const rule of state.rules) {
         assert.equal(rule.action.type, "block");
         assert.deepEqual(rule.condition.initiatorDomains.sort(), ["filmizip.com", "player.example", "vidmoly.biz"]);
-        assert.ok(!rule.condition.resourceTypes.includes("main_frame"));
+        // Only the affiliate-landing rule may stop a page from opening.
+        assert.equal(rule.condition.resourceTypes.includes("main_frame"), rule.id === 4);
     }
 
     assert.ok(state.rules[0].condition.requestDomains.includes("popads.net"));
+
+    // The affiliate-landing rule must be a real RE2 pattern that catches the
+    // casino redirect and leaves ordinary pages alone.
+    const landing = new RegExp(state.rules.find((rule) => rule.id === 4).condition.regexFilter, "i");
+
+    assert.ok(landing.test("https://casino.example/registration?token_name=x&s2s.req_id=1"));
+    assert.ok(landing.test("https://bet.example/?btag=a1"));
+    assert.ok(!landing.test("https://filmizip.com/film/1?page=2"));
+    assert.ok(!landing.test("https://x.example/?s2sXreq=1"));
 });
 
 test("network rules follow the main switch and the network module", async () => {
@@ -100,8 +110,8 @@ test("network rules follow the main switch and the network module", async () => 
 
     state.local = { enabled: true };
     listeners.storage.forEach((fn) => fn({ enabled: {} }, "local"));
-    await waitFor(() => state.rules.length === 3);
-    assert.equal(state.rules.length, 3);
+    await waitFor(() => state.rules.length === 4);
+    assert.equal(state.rules.length, 4);
 });
 
 test("keeps a capped, newest-first log of what was blocked", async () => {
