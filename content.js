@@ -123,6 +123,7 @@
         synthetic: true,  // anchor.click()/form.submit() to ad destinations
         network: true,    // ad network requests (enforced by the background)
         tabs: true,       // close ad tabs opened from Filmizip (enforced by the background)
+        traps: true,      // invisible page-sized links to other sites
         overlays: false,  // full-screen interstitial heuristic
         clicks: false     // click traps and synthetic navigation
     };
@@ -346,7 +347,8 @@
 
         const removed = [
             ...(modules.ads ? removeAdContainers(roots) : []),
-            ...(modules.overlays ? removeOverlays(roots) : [])
+            ...(modules.overlays ? removeOverlays(roots) : []),
+            ...(modules.traps ? defuseTrapsIn(roots) : [])
         ];
 
         if (removed.length > 0) {
@@ -456,6 +458,154 @@
      * follow. A click trap is the opposite: an invisible or page-sized anchor
      * with nothing in it, laid over the content so any click lands on it.
      */
+    // -----------------------------------------------------------------------
+    // Invisible links
+    //
+    // Once window.open is taken away, popunder scripts lay a transparent link
+    // over the player: every click "on the video" is a click on the ad. The
+    // signature is narrow - page-sized, invisible, pointing at another site -
+    // and a real link never has all three, so this runs by default.
+    // -----------------------------------------------------------------------
+
+    function opacityOf(element) {
+        let opacity = 1;
+
+        for (let node = element; node instanceof Element; node = node.parentElement) {
+            const style = window.getComputedStyle(node);
+
+            if (style.visibility === "hidden" || style.display === "none") {
+                return 0;
+            }
+
+            opacity *= Number.parseFloat(style.opacity || "1");
+
+            if (opacity < 0.1) {
+                return opacity;
+            }
+        }
+
+        return opacity;
+    }
+
+    function alphaOf(color) {
+        if (color === "transparent") {
+            return 0;
+        }
+
+        const match = /rgba?\(([^)]+)\)/.exec(color);
+        const parts = match ? match[1].split(/[\s,/]+/).filter(Boolean) : [];
+
+        return parts.length >= 4 ? Number.parseFloat(parts[3]) : 1;
+    }
+
+    /** Nothing in it a person could see: no legible text, no visible media. */
+    function looksEmpty(anchor) {
+        if (opacityOf(anchor) < 0.1) {
+            return true;
+        }
+
+        const style = window.getComputedStyle(anchor);
+        const legibleText =
+            anchor.textContent.trim() !== "" &&
+            alphaOf(style.color) >= 0.1 &&
+            Number.parseFloat(style.fontSize || "16") > 2;
+
+        if (legibleText) {
+            return false;
+        }
+
+        for (const media of anchor.querySelectorAll("img, svg, picture, video, canvas")) {
+            const rect = media.getBoundingClientRect();
+
+            if (rect.width > 2 && rect.height > 2 && opacityOf(media) >= 0.1) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * The link may be a zero-size inline box with a stretched child doing the
+     * covering, so the largest of the two counts.
+     */
+    function coversPage(anchor, hit = null) {
+        const rects = [anchor.getBoundingClientRect()];
+
+        if (hit && hit !== anchor) {
+            rects.push(hit.getBoundingClientRect());
+        }
+
+        if (anchor.firstElementChild) {
+            rects.push(anchor.firstElementChild.getBoundingClientRect());
+        }
+
+        return rects.some(
+            (rect) => rect.width >= window.innerWidth * 0.5 && rect.height >= window.innerHeight * 0.3
+        );
+    }
+
+    function leadsElsewhere(anchor) {
+        try {
+            const url = new URL(anchor.href, window.location.href);
+
+            if (url.protocol !== "http:" && url.protocol !== "https:") {
+                return false;
+            }
+
+            return url.hostname !== HOSTNAME && !TRUSTED_HOSTS.some((base) => url.hostname === base || url.hostname.endsWith(`.${base}`));
+        } catch {
+            return false;
+        }
+    }
+
+    function isInvisibleTrap(anchor, hit = null) {
+        return leadsElsewhere(anchor) && coversPage(anchor, hit) && looksEmpty(anchor);
+    }
+
+    /** Lets clicks fall through to whatever the link was laid over. */
+    function defuse(anchor) {
+        anchor.style.setProperty("pointer-events", "none", "important");
+        anchor.dataset.popupBlockerDefused = "";
+    }
+
+    function defuseTrapsIn(roots) {
+        const found = [];
+
+        eachMatch(roots, "a[href]", (anchor) => {
+            if (anchor.isConnected && !("popupBlockerDefused" in anchor.dataset) && isInvisibleTrap(anchor)) {
+                log("defused invisible link", anchor.href);
+                defuse(anchor);
+                found.push({ kind: "invisible link", info: anchor.href });
+            }
+        });
+
+        return found;
+    }
+
+    /**
+     * The click itself, for a trap laid down between two scans. Registered on
+     * window in the capture phase at document_start, so it runs before any
+     * handler the page adds.
+     */
+    function stopTrapClick(event) {
+        if (disabled || !modules.traps || !(event.target instanceof Element)) {
+            return;
+        }
+
+        const anchor = event.target.closest("a[href]");
+
+        if (!anchor || !isInvisibleTrap(anchor, event.target)) {
+            return;
+        }
+
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        defuse(anchor);
+        log("blocked click on invisible link", anchor.href);
+        reportBlocked([{ kind: "invisible link", info: anchor.href }]);
+    }
+
     function looksIntentional(anchor) {
         const style = window.getComputedStyle(anchor);
 
@@ -499,6 +649,8 @@
     }
 
     function start() {
+        window.addEventListener("click", stopTrapClick, true);
+        window.addEventListener("auxclick", stopTrapClick, true);
         document.addEventListener("click", noteUserOpen, true);
         document.addEventListener("auxclick", noteUserOpen, true);
 

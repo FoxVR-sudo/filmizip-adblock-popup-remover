@@ -28,6 +28,9 @@ Current release: `2.2.0`
   at all, inside Filmizip tabs
 - removes ad slots and full-screen ad interstitials injected at runtime
 - stops the tracker iframes that the `vidmoly.biz` player injects around the video before playback
+- defuses invisible links laid over the player: a see-through, page-sized link
+  to another site is made click-through before you reach it, and a click that
+  lands on one anyway is stopped, so it reaches the player underneath
 - closes any tab a Filmizip page opens onto another site unless you clicked
   a visible link to it - whatever trick opened it (`window.open`, an
   invisible link over the player, a form, ...)
