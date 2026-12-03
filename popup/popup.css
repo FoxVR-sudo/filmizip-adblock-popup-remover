@@ -183,3 +183,35 @@ details .hint {
         color: #d29922;
     }
 }
+
+details h2 {
+    margin-top: 14px;
+}
+
+.sites {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.sites li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 3px 0;
+}
+
+.sites span {
+    overflow-wrap: anywhere;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 11px;
+}
+
+.sites button {
+    flex: none;
+    padding: 1px 8px;
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+}

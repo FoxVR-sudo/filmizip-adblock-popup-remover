@@ -16,6 +16,10 @@
  * one did not work in practice - nobody finds the right host to enable - so
  * the extension holds host access once and scopes itself to Filmizip tabs.
  *
+ * The user can add further sites from the popup ("Protect this site"). They
+ * are then treated exactly like Filmizip; "Filmizip" in the comments below
+ * stands for all of them.
+ *
  * Per-tab state lives in storage.session, not in memory. This is an event
  * page: Firefox unloads it when idle, and an in-memory map would lose the
  * badge count and the block list.
@@ -26,14 +30,41 @@ const ext = globalThis.browser ?? globalThis.chrome;
 /** Must match TRUSTED_HOSTS in content.js and page-script.js. */
 const STATIC_HOSTS = ["filmizip.com", "vidmoly.biz"];
 
-/** Match patterns for the tabs the extension protects. */
-const PROTECTED_TAB_PATTERNS = STATIC_HOSTS.flatMap((host) => [`*://${host}/*`, `*://*.${host}/*`]);
-
 /** Ids of the per-host content scripts registered by versions before 2.2.0. */
 const LEGACY_SCRIPT_IDS = ["dynamic-isolated", "dynamic-main"];
 
-function isCovered(host) {
-    return STATIC_HOSTS.some((base) => host === base || host.endsWith(`.${base}`));
+/** Ids of the scripts registered for the sites the user added. */
+const USER_SCRIPT_IDS = ["user-sites-isolated", "user-sites-main"];
+
+/** A bare host name such as "films.example" - nothing else is ever stored. */
+const SITE_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/;
+
+/**
+ * The sites the user added from the popup, kept in storage.local as bare
+ * host names. Read on every use: this is an event page and loses memory.
+ */
+async function userSites() {
+    const { sites } = await ext.storage.local.get(["sites"]);
+
+    return Array.isArray(sites) ? sites.filter((site) => typeof site === "string" && SITE_RE.test(site)) : [];
+}
+
+/** Filmizip, vidmoly and the user's sites. */
+async function protectedHosts() {
+    return [...STATIC_HOSTS, ...(await userSites())];
+}
+
+function isCovered(host, hosts = STATIC_HOSTS) {
+    return hosts.some((base) => host === base || host.endsWith(`.${base}`));
+}
+
+function patternsFor(hosts) {
+    return hosts.flatMap((host) => [`*://${host}/*`, `*://*.${host}/*`]);
+}
+
+/** "www.films.example" is stored as "films.example", which covers both. */
+function siteFor(host) {
+    return String(host || "").toLowerCase().replace(/^www\./, "");
 }
 
 function hostOf(url) {
@@ -170,8 +201,11 @@ async function networkBlockingOn() {
     return enabled !== false && modules?.network !== false;
 }
 
-/** The rule set, limited by `scope` (initiatorDomains or tabIds). */
-function networkRules(scope, idOffset = 0) {
+/**
+ * The rule set, limited by `scope` (initiatorDomains or tabIds). `hosts` are
+ * the protected sites, whose own scripts are never taken for ad libraries.
+ */
+function networkRules(scope, hosts, idOffset = 0) {
     const block = { type: "block" };
     const rule = (id, condition) => ({ id: id + idOffset, priority: 1, action: block, condition: { ...condition, ...scope } });
 
@@ -196,13 +230,14 @@ function networkRules(scope, idOffset = 0) {
         // The ad libraries that lay the click layers down: Adcash's aclib.js
         // and Monetag's tag.min.js, both served from rotating domains. Stopping
         // them means no invisible link is ever placed.
-        rule(7, { regexFilter: AD_LIBRARY_RE2, resourceTypes: ["script"], excludedRequestDomains: STATIC_HOSTS })
+        rule(7, { regexFilter: AD_LIBRARY_RE2, resourceTypes: ["script"], excludedRequestDomains: hosts })
     ];
 }
 
 /** Dynamic rules persist across restarts, so the old set is always replaced. */
 async function rebuildDynamicRules() {
-    const wanted = (await networkBlockingOn()) ? networkRules({ initiatorDomains: STATIC_HOSTS }) : [];
+    const hosts = await protectedHosts();
+    const wanted = (await networkBlockingOn()) ? networkRules({ initiatorDomains: hosts }, hosts) : [];
     const existing = await ext.declarativeNetRequest.getDynamicRules();
 
     await ext.declarativeNetRequest.updateDynamicRules({
@@ -211,15 +246,16 @@ async function rebuildDynamicRules() {
     });
 }
 
-async function protectedTabIds() {
-    const found = await ext.tabs.query({ url: PROTECTED_TAB_PATTERNS });
+async function protectedTabIds(hosts) {
+    const found = await ext.tabs.query({ url: patternsFor(hosts) });
 
     return found.map((tab) => tab.id).filter((id) => id !== undefined && id >= 0);
 }
 
 async function rebuildSessionRules() {
-    const tabIds = (await networkBlockingOn()) ? await protectedTabIds() : [];
-    const wanted = tabIds.length > 0 ? networkRules({ tabIds }, SESSION_ID_OFFSET) : [];
+    const hosts = await protectedHosts();
+    const tabIds = (await networkBlockingOn()) ? await protectedTabIds(hosts) : [];
+    const wanted = tabIds.length > 0 ? networkRules({ tabIds }, hosts, SESSION_ID_OFFSET) : [];
     const existing = await ext.declarativeNetRequest.getSessionRules();
 
     await ext.declarativeNetRequest.updateSessionRules({
@@ -242,6 +278,32 @@ async function removeLegacyScripts() {
 }
 
 /**
+ * The manifest injects the scripts into every site, but on a site's own top
+ * frame they only act on Filmizip. For the user's sites the same scripts are
+ * registered once more, behind site-marker.js, which tells them to act. No
+ * other website gets anything new.
+ */
+async function syncUserSiteScripts() {
+    const sites = await userSites();
+    const existing = await ext.scripting.getRegisteredContentScripts({ ids: USER_SCRIPT_IDS });
+
+    if (existing.length > 0) {
+        await ext.scripting.unregisterContentScripts({ ids: existing.map((script) => script.id) });
+    }
+
+    if (sites.length === 0) {
+        return;
+    }
+
+    const common = { matches: patternsFor(sites), runAt: "document_start", allFrames: false };
+
+    await ext.scripting.registerContentScripts([
+        { ...common, id: USER_SCRIPT_IDS[0], js: ["site-marker.js", "content.js"], css: ["style.css"] },
+        { ...common, id: USER_SCRIPT_IDS[1], js: ["site-marker.js", "page-script.js"], world: "MAIN" }
+    ]);
+}
+
+/**
  * Rule updates run one at a time. Two concurrent rebuilds would both read
  * the same old rules, both remove them and both add the new set, and the
  * second add fails on duplicate ids.
@@ -258,6 +320,7 @@ function queueRebuild(step, label) {
 
 function syncAll() {
     queueRebuild(removeLegacyScripts, "legacy script cleanup");
+    queueRebuild(syncUserSiteScripts, "user site scripts");
     queueRebuild(rebuildDynamicRules, "network rule update");
     return queueRebuild(rebuildSessionRules, "tab rule update");
 }
@@ -274,7 +337,11 @@ ext.runtime.onInstalled.addListener(syncAll);
 ext.runtime.onStartup?.addListener(syncAll);
 
 ext.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && ("enabled" in changes || "modules" in changes)) {
+    if (area === "local" && "sites" in changes) {
+        queueRebuild(syncUserSiteScripts, "user site scripts");
+    }
+
+    if (area === "local" && ("enabled" in changes || "modules" in changes || "sites" in changes)) {
         queueRebuild(rebuildDynamicRules, "network rule update");
         queueRebuild(rebuildSessionRules, "tab rule update");
     }
@@ -330,11 +397,11 @@ async function closeAdTabsOn() {
     return enabled !== false && modules?.tabs !== false;
 }
 
-async function isProtectedTab(tabId) {
+async function isProtectedTab(tabId, hosts) {
     try {
         const tab = await ext.tabs.get(tabId);
 
-        return isCovered(hostOf(tab.url || ""));
+        return isCovered(hostOf(tab.url || ""), hosts);
     } catch {
         return false;
     }
@@ -358,15 +425,18 @@ async function watchNewTab(tabId, opener, url) {
         return;
     }
 
-    const entry = { opener, created: Date.now(), checked: false, heldUrl: "" };
+    const entry = { opener, created: Date.now(), checked: false, heldUrl: "", hosts: STATIC_HOSTS };
 
     watchedTabs.set(tabId, entry);
 
-    if (!(await isProtectedTab(opener)) || !(await closeAdTabsOn())) {
+    const hosts = await protectedHosts();
+
+    if (!(await isProtectedTab(opener, hosts)) || !(await closeAdTabsOn())) {
         watchedTabs.delete(tabId);
         return;
     }
 
+    entry.hosts = hosts;
     entry.checked = true;
     judgeNewTab(tabId, entry.heldUrl || url);
 }
@@ -403,7 +473,8 @@ function judgeNewTab(tabId, url) {
 
     const host = hostOf(url);
 
-    if (isCovered(host)) {
+    // A protected site opening its own pages, or Filmizip's.
+    if (isCovered(host, entry.hosts)) {
         return;
     }
 
@@ -459,7 +530,7 @@ async function frameVerdict(sender) {
 
     const host = hostOf(sender.tab.url || "") || (await readTab(tabId)).host;
 
-    if (!isCovered(host)) {
+    if (!isCovered(host, await protectedHosts())) {
         return { active: false };
     }
 
@@ -470,6 +541,26 @@ async function frameVerdict(sender) {
     }
 
     return { active: true };
+}
+
+/**
+ * Adds or removes a site and answers once its scripts and rules are in
+ * place, so the popup can reload the tab straight away.
+ */
+async function setSite(host, on) {
+    const site = siteFor(host);
+
+    if (!SITE_RE.test(site) || isCovered(site)) {
+        return { ok: false };
+    }
+
+    const sites = (await userSites()).filter((existing) => existing !== site);
+
+    await ext.storage.local.set({ sites: on ? [...sites, site].sort() : sites });
+    // The storage listener queues the same work; waiting on the chain covers it.
+    await syncAll();
+
+    return { ok: true, site };
 }
 
 ext.runtime.onMessage.addListener((message, sender) => {
@@ -484,6 +575,11 @@ ext.runtime.onMessage.addListener((message, sender) => {
 
     if (message.type === "frameVerdict") {
         return frameVerdict(sender);
+    }
+
+    // Only the popup adds or removes sites; a page can never ask for it.
+    if (message.type === "setSite" && sender.tab === undefined) {
+        return setSite(message.host, message.on === true);
     }
 
     const tabId = sender.tab?.id;

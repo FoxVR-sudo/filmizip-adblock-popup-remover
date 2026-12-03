@@ -18,40 +18,115 @@ const logHeading = document.getElementById("log-heading");
 const logList = document.getElementById("log");
 const logHint = document.getElementById("log-hint");
 const copyLogButton = document.getElementById("copy-log");
+const siteButton = document.getElementById("site-toggle");
+const sitesList = document.getElementById("sites");
 
 document.getElementById("version").textContent = ext.runtime.getManifest().version;
 
-function isCovered(host) {
-    return STATIC_HOSTS.some((base) => host === base || host.endsWith(`.${base}`));
+function isCovered(host, hosts) {
+    return hosts.some((base) => host === base || host.endsWith(`.${base}`));
 }
 
 /**
- * tabs.query returns the tab id without the "tabs" permission; only url,
- * title and favIconUrl are withheld, and none of those are needed here.
+ * The active tab. Its url is readable because the extension holds host
+ * access; without that it is withheld and only the id comes back.
  */
-async function activeTabId() {
+async function activeTab() {
     const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
 
-    return tab?.id;
+    return tab;
 }
 
-function renderStatus(enabled, host, hasAccess) {
+function webHostOf(url) {
+    try {
+        const parsed = new URL(url || "");
+
+        return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.hostname : "";
+    } catch {
+        return "";
+    }
+}
+
+async function storedSites() {
+    const { sites } = await ext.storage.local.get(["sites"]);
+
+    return Array.isArray(sites) ? sites : [];
+}
+
+function renderStatus(enabled, host, hasAccess, sites) {
     statusLine.className = "status";
 
     if (!enabled) {
-        statusLine.textContent = "Off. Reload open Filmizip tabs to see them unfiltered.";
+        statusLine.textContent = "Off. Reload open tabs to see them unfiltered.";
         return;
     }
 
-    if (!isCovered(host)) {
-        statusLine.textContent = "Open a film on filmizip.com - protection starts by itself.";
+    if (!isCovered(host, [...STATIC_HOSTS, ...sites])) {
+        statusLine.textContent = host
+            ? "Not protected here. Watching films on this site? Press the button below."
+            : "Open a film on filmizip.com - protection starts by itself.";
         return;
     }
 
     statusLine.textContent = hasAccess
         ? "Protecting this tab, including its video players."
-        : "Protecting filmizip.com, but not its video players.";
+        : "Protecting this site, but not its video players.";
     statusLine.classList.add(hasAccess ? "ok" : "warn");
+}
+
+/** The user's site that covers `host`, if any. */
+function userSiteFor(host, sites) {
+    return sites.find((base) => host === base || host.endsWith(`.${base}`));
+}
+
+/**
+ * "Protect this site" on any ordinary web page, "Stop protecting" on one the
+ * user added. Either way the tab is reloaded, because the scripts only take
+ * effect on a fresh page load.
+ */
+function renderSiteButton(enabled, tab, host, sites) {
+    const own = userSiteFor(host, sites);
+
+    siteButton.hidden = !enabled || !host || isCovered(host, STATIC_HOSTS);
+    siteButton.textContent = own ? `Stop protecting ${own}` : "Protect this site";
+    siteButton.classList.toggle("primary", !own);
+
+    siteButton.onclick = async () => {
+        siteButton.disabled = true;
+
+        const result = await ext.runtime.sendMessage({ type: "setSite", host: own || host, on: !own }).catch(() => null);
+
+        if (result?.ok) {
+            await ext.tabs.reload(tab.id).catch(() => {});
+            window.close();
+            return;
+        }
+
+        siteButton.disabled = false;
+        siteButton.textContent = "Could not change this site";
+    };
+}
+
+function renderSites(sites) {
+    sitesList.replaceChildren();
+
+    for (const site of sites) {
+        const item = document.createElement("li");
+        const name = document.createElement("span");
+        const remove = document.createElement("button");
+
+        name.textContent = site;
+        remove.type = "button";
+        remove.textContent = "Remove";
+        remove.addEventListener("click", async () => {
+            remove.disabled = true;
+            await ext.runtime.sendMessage({ type: "setSite", host: site, on: false }).catch(() => null);
+            refresh();
+        });
+
+        item.append(name, remove);
+        sitesList.append(item);
+    }
 }
 
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -112,11 +187,15 @@ function renderLog(blocked, log) {
 
 async function refresh() {
     const hasAccess = await ext.permissions.contains(ALL_SITES);
-    const tabId = await activeTabId();
-    const state = tabId === undefined ? null : await ext.runtime.sendMessage({ type: "getState", tabId });
+    const tab = await activeTab();
+    const state = tab?.id === undefined ? null : await ext.runtime.sendMessage({ type: "getState", tabId: tab.id });
+    const sites = await storedSites();
+    const host = webHostOf(tab?.url) || state?.host || "";
 
     permissionBox.hidden = hasAccess;
-    renderStatus(enabledBox.checked, state?.host || "", hasAccess);
+    renderStatus(enabledBox.checked, host, hasAccess, sites);
+    renderSiteButton(enabledBox.checked && tab?.id !== undefined, tab, host, sites);
+    renderSites(sites);
     renderLog(state?.blocked || 0, state?.log || []);
 }
 
@@ -169,7 +248,7 @@ debugBox.addEventListener("change", () => {
 
 /** The block list updates live while the popup is open. */
 async function watchTab() {
-    const tabId = await activeTabId();
+    const tabId = (await activeTab())?.id;
 
     if (tabId === undefined) {
         return;
@@ -178,7 +257,7 @@ async function watchTab() {
     let timer = 0;
 
     ext.storage.onChanged.addListener((changes, area) => {
-        if (area === "session" && `tab:${tabId}` in changes) {
+        if ((area === "session" && `tab:${tabId}` in changes) || (area === "local" && "sites" in changes)) {
             window.clearTimeout(timer);
             timer = window.setTimeout(refresh, 100);
         }

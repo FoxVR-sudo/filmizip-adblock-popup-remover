@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadContentScript, loadContentScriptInFrame, tick } from "./helpers.mjs";
+import { loadContentScript, loadContentScriptInFrame, tick, source } from "./helpers.mjs";
 
 test("mirrors the default switches onto <html>", async () => {
     const { win } = loadContentScript();
@@ -188,4 +188,25 @@ test("re-defuses an invisible link whose style the page rewrote", async () => {
     await tick(300);
 
     assert.equal(link.style.pointerEvents, "none");
+});
+
+test("a site the user added is protected like Filmizip", async () => {
+    const { win, sent } = loadContentScript({}, "https://films.example/watch/1", { userSite: true });
+
+    await tick(10);
+
+    assert.equal(win.document.documentElement.dataset.popupBlocker, "on");
+    assert.equal(sent.find((message) => message.type === "reset")?.host, "films.example");
+});
+
+test("the copy injected everywhere does not lock out the one registered for a user's site", async () => {
+    const { win, sent } = loadContentScript({}, "https://films.example/watch/1");
+
+    // The manifest's copy ran first and left; now the registered pair runs.
+    win.eval(source("site-marker.js"));
+    win.eval(source("content.js"));
+    await tick(10);
+
+    assert.equal(win.document.documentElement.dataset.popupBlocker, "on");
+    assert.equal(sent.filter((message) => message.type === "reset").length, 1);
 });

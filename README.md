@@ -11,7 +11,7 @@ always points at the current build and is safe to share.
 
 Browser extension for Firefox, Chrome, Edge and other Chromium-based browsers.
 
-Current release: `2.2.0`
+Current release: `2.3.0`
 
 ## What it does
 
@@ -37,6 +37,8 @@ Current release: `2.2.0`
   a visible link to it - whatever trick opened it (`window.open`, an
   invisible link over the player, a form, ...)
 - works by itself: no setup, nothing to enable per player
+- protects any other film site too: open it and press *Protect this site*
+  in the popup
 - one switch to turn it off, and a list of what was blocked on the current tab
 - badge counter showing how many items were blocked on the current tab
 - per-feature switches and console logging under "Advanced", for diagnosing a leak
@@ -64,7 +66,22 @@ to Filmizip tabs instead of to a host list:
 - the network rules are limited to Filmizip as the initiator, and to the ids
   of the tabs that currently show Filmizip
 
-Poki support was removed in `2.0.0`; the project now targets Filmizip only.
+### Other sites
+
+Any other site can be added from the popup: open it, click the toolbar icon
+and press **Protect this site**. The tab reloads and the site is treated
+exactly like Filmizip, its players and ad tabs included. The same button reads
+**Stop protecting …** on a site you added, and *Advanced → Your sites* lists
+them all with a *Remove* button.
+
+Only the bare host name is stored, in `storage.local`. For those sites the
+background registers the same two scripts once more
+(`scripting.registerContentScripts`), behind `site-marker.js`, which tells them
+that this page's own top frame is to be protected. The copies the manifest
+injects everywhere still leave every other website alone. Adding a site needs
+no new permission, so it takes effect at once.
+
+Poki support was removed in `2.0.0`.
 
 ## How it works
 
@@ -129,8 +146,9 @@ redirect, rewrite or log a request.
 
 It holds access to all sites (`host_permissions: ["*://*/*"]`) because the
 players it protects live on domains that change every few weeks. It uses that
-access for three things only: to run inside frames of Filmizip tabs, to read
-a tab's address to tell whether it is a Filmizip tab, and - with
+access for three things only: to run inside frames of Filmizip tabs (and of
+the sites you add), to read a tab's address to tell whether it is one of
+them, and - with
 `webNavigation` - to see which tab opened a new one, so an ad tab opened from
 Filmizip can be closed. On every other site the
 scripts exit before doing anything. Access can be withdrawn in `about:addons`;
