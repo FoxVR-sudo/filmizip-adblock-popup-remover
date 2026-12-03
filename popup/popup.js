@@ -22,6 +22,8 @@ const MANIFEST_ORIGINS = new Set(
     (ext.runtime.getManifest().content_scripts || []).flatMap((script) => script.matches || [])
 );
 
+document.getElementById("version").textContent = ext.runtime.getManifest().version;
+
 const enabledBox = document.getElementById("enabled");
 const debugBox = document.getElementById("debug");
 const hint = document.getElementById("hint");
@@ -31,6 +33,10 @@ const enableAllButton = document.getElementById("enable-all");
 const grantedHeading = document.getElementById("granted-heading");
 const grantedList = document.getElementById("granted");
 const grantedHint = document.getElementById("granted-hint");
+const logHeading = document.getElementById("log-heading");
+const logList = document.getElementById("log");
+const logHint = document.getElementById("log-hint");
+const copyLogButton = document.getElementById("copy-log");
 
 function renderEnabled(enabled) {
     enabledBox.checked = enabled;
@@ -143,6 +149,63 @@ function renderFrames(frames) {
     }
 }
 
+const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+function logLine({ time, host, kind, info }) {
+    return `${timeFormat.format(time)}  ${host}  ${kind}${info ? `  ${info}` : ""}`;
+}
+
+/**
+ * What was blocked on this tab, newest first. Every string here originates in
+ * the page, so it is only ever written with textContent.
+ */
+function renderLog(blocked, log) {
+    logList.replaceChildren();
+    logHeading.textContent = `Blocked on this page (${blocked})`;
+    copyLogButton.hidden = log.length === 0;
+
+    if (log.length === 0) {
+        logHint.textContent =
+            "Nothing yet. Network-level blocks (Ad networks) happen before the page sees them and are not listed.";
+        return;
+    }
+
+    logHint.textContent =
+        blocked > log.length
+            ? `Showing the latest ${log.length}. Network-level blocks are not listed.`
+            : "Network-level blocks are not listed.";
+
+    for (const entry of log) {
+        const item = document.createElement("li");
+        const kind = document.createElement("span");
+        const meta = document.createElement("span");
+        const info = document.createElement("span");
+
+        kind.className = "kind";
+        kind.textContent = entry.kind;
+        meta.className = "meta";
+        meta.textContent = `${entry.host} · ${timeFormat.format(entry.time)}`;
+        info.className = "info";
+        info.textContent = entry.info;
+
+        item.append(meta, kind, info);
+        logList.append(item);
+    }
+
+    copyLogButton.onclick = async () => {
+        try {
+            await navigator.clipboard.writeText(log.map(logLine).join("\n"));
+            copyLogButton.textContent = "Copied";
+        } catch {
+            copyLogButton.textContent = "Copy failed";
+        }
+
+        window.setTimeout(() => {
+            copyLogButton.textContent = "Copy list";
+        }, 1500);
+    };
+}
+
 /**
  * Every host granted so far, not just the ones on this page - the popup is the
  * only place these can be reviewed, and "what did I actually enable?" is not
@@ -201,12 +264,14 @@ async function refresh() {
 
     if (tabId === undefined) {
         renderFrames([]);
+        renderLog(0, []);
         return;
     }
 
     const state = await ext.runtime.sendMessage({ type: "getState", tabId });
 
     renderFrames(state?.frames || []);
+    renderLog(state?.blocked || 0, state?.log || []);
 }
 
 const moduleBoxes = Object.fromEntries(

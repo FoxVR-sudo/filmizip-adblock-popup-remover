@@ -110,6 +110,55 @@ hr {
     opacity: 1;
 }
 
+.log {
+    max-height: 180px;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.log li {
+    padding: 4px 0;
+    border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.log li:first-child {
+    border-top: 0;
+}
+
+.log .kind {
+    font-weight: 600;
+}
+
+.log .meta {
+    float: right;
+    font-size: 11px;
+    opacity: 0.55;
+}
+
+.log .info {
+    display: block;
+    overflow-wrap: anywhere;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 11px;
+    opacity: 0.75;
+}
+
+.signature {
+    margin-top: 16px;
+    padding-top: 10px;
+    border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+    font-size: 11px;
+    text-align: center;
+    opacity: 0.6;
+}
+
+.signature a {
+    color: inherit;
+    font-weight: 600;
+}
+
 @media (prefers-color-scheme: dark) {
     .frames .state.ok {
         color: #3fb950;

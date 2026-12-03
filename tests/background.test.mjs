@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fakeBackgroundApi, startBackground, tick } from "./helpers.mjs";
+import { fakeBackgroundApi, startBackground, tick, waitFor } from "./helpers.mjs";
 
 const TAB = { tab: { id: 7 } };
 
@@ -23,13 +23,14 @@ test("concurrent reports from several frames are all kept", async () => {
 
     dispatch(listeners, { type: "announce", host: "filmizip.com", top: true, frames: [{ host: "player.example", major: true }] });
     dispatch(listeners, { type: "announce", host: "player.example", top: false, frames: [{ host: "ads.example", major: false }] });
-    await tick(300);
+    await waitFor(() => state.session["tab:7"]?.active.length === 2 && state.session["tab:7"].blocked === 5);
 
     assert.deepEqual(state.session["tab:7"], {
         host: "filmizip.com",
         frames: { "player.example": true, "ads.example": false },
         active: ["filmizip.com", "player.example"],
-        blocked: 5
+        blocked: 5,
+        log: []
     });
     assert.equal(state.badge[7], "5");
 });
@@ -40,7 +41,7 @@ test("the badge count survives the event page being unloaded", async () => {
 
     startBackground(api);
     dispatch(listeners, { type: "blocked", count: 1 });
-    await tick(100);
+    await waitFor(() => state.badge[7] !== undefined);
 
     assert.equal(state.badge[7], "6");
 });
@@ -57,7 +58,9 @@ test("overlapping permission events never register the same script twice", async
         listener();
     }
 
-    await tick(300);
+    await waitFor(() => state.registered.length === 2 && state.rules.length === 3);
+    // Let any racing rebuild finish, so a duplicate-id error would show up.
+    await tick(100);
 
     assert.equal(state.duplicateErrors, 0);
     assert.deepEqual(state.registered.sort(), ["dynamic-isolated", "dynamic-main"]);
@@ -72,9 +75,7 @@ test("blocks ad networks only for requests from Filmizip and granted players", a
     });
 
     startBackground(api);
-    await tick(300);
-
-    assert.ok(state.rules.length > 0);
+    await waitFor(() => state.rules.length === 3);
 
     for (const rule of state.rules) {
         assert.equal(rule.action.type, "block");
@@ -99,6 +100,26 @@ test("network rules follow the main switch and the network module", async () => 
 
     state.local = { enabled: true };
     listeners.storage.forEach((fn) => fn({ enabled: {} }, "local"));
-    await tick(200);
+    await waitFor(() => state.rules.length === 3);
     assert.equal(state.rules.length, 3);
+});
+
+test("keeps a capped, newest-first log of what was blocked", async () => {
+    const { api, listeners, state } = fakeBackgroundApi();
+
+    startBackground(api);
+    dispatch(listeners, { type: "reset", host: "filmizip.com" });
+
+    for (let i = 0; i < 30; i += 1) {
+        dispatch(listeners, { type: "blocked", count: 1, host: "filmizip.com", items: [{ kind: "window.open", info: `ad ${i}` }] });
+    }
+
+    await waitFor(() => state.session["tab:7"]?.blocked === 30);
+
+    const { log, blocked } = state.session["tab:7"];
+
+    assert.equal(blocked, 30);
+    assert.equal(log.length, 25);
+    assert.equal(log[0].info, "ad 29");
+    assert.equal(log[0].host, "filmizip.com");
 });

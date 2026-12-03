@@ -255,3 +255,11 @@ explicit no-data-collection declaration.
 Upload the artifact from `npm run build`, not the one from `npm run build:chrome`.
 `npm run lint` must report zero errors **and zero warnings** - Firefox rejects
 unknown manifest keys, including `_`-prefixed comment keys that Chrome tolerates.
+
+## Author
+
+Made by **[FoxVR-sudo](https://github.com/FoxVR-sudo)**.
+
+Bug reports and leaking popunders are welcome as
+[issues](https://github.com/FoxVR-sudo/filmizip-adblock-popup-remover/issues) -
+the "Copy list" button in the popup gives exactly what is needed to report one.

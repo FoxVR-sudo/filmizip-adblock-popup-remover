@@ -18,6 +18,23 @@ export function source(file) {
 export const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * Waits until `predicate` holds. Fixed sleeps are flaky here: Windows timers
+ * tick in ~15 ms steps, so a burst of jittered async calls can take several
+ * times longer than the same burst on Linux.
+ */
+export async function waitFor(predicate, timeout = 5000) {
+    const deadline = Date.now() + timeout;
+
+    while (!predicate()) {
+        if (Date.now() > deadline) {
+            return;
+        }
+
+        await tick(10);
+    }
+}
+
+/**
  * A page with page-script.js installed. `opened` records every call that got
  * past the guard to the "native" window.open, `blocked` every block event.
  */

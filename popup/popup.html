@@ -17,6 +17,13 @@
 
     <hr>
 
+    <h2 id="log-heading">Blocked on this page</h2>
+    <ol class="log" id="log"></ol>
+    <p class="hint" id="log-hint"></p>
+    <button type="button" id="copy-log" class="wide" hidden>Copy list</button>
+
+    <hr>
+
     <h2>Players on this page</h2>
     <ul class="frames" id="frames"></ul>
     <button type="button" id="enable-all" class="wide" hidden>Enable all</button>
@@ -84,6 +91,12 @@
         Prints every blocked item to the page console (F12). Reload the page
         after switching this on.
     </p>
+
+    <footer class="signature">
+        Made with ♥ by
+        <a id="author-link" href="https://github.com/FoxVR-sudo" target="_blank" rel="noopener">FoxVR-sudo</a>
+        · <a id="version-link" href="https://github.com/FoxVR-sudo/filmizip-adblock-popup-remover" target="_blank" rel="noopener">v<span id="version"></span></a>
+    </footer>
 
     <script src="popup.js"></script>
 </body>

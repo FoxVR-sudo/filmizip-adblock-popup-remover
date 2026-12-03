@@ -1,3 +1,8 @@
+/*
+ * Popup & Overlay Blocker - by FoxVR-sudo
+ * https://github.com/FoxVR-sudo/filmizip-adblock-popup-remover
+ */
+
 /**
  * Owns three things the content scripts cannot do themselves:
  *
@@ -47,9 +52,16 @@ function originFor(host) {
 // Tab state
 // ---------------------------------------------------------------------------
 
-/** Stored shape: { host, frames: { [host]: major }, active: string[], blocked } */
+/** How many recent blocks the popup lists per tab. */
+const LOG_LIMIT = 25;
+
+/**
+ * Stored shape:
+ * { host, frames: { [host]: major }, active: string[], blocked,
+ *   log: [{ time, host, kind, info }] } - newest first
+ */
 function emptyState() {
-    return { host: "", frames: {}, active: [], blocked: 0 };
+    return { host: "", frames: {}, active: [], blocked: 0, log: [] };
 }
 
 function keyFor(tabId) {
@@ -316,7 +328,7 @@ async function describeTab(tabId) {
             a.host.localeCompare(b.host)
     );
 
-    return { host: state.host, blocked: state.blocked, frames };
+    return { host: state.host, blocked: state.blocked, frames, log: state.log };
 }
 
 ext.runtime.onMessage.addListener((message, sender) => {
@@ -342,6 +354,16 @@ ext.runtime.onMessage.addListener((message, sender) => {
     } else if (message.type === "blocked") {
         updateTab(tabId, (state) => {
             state.blocked += Number(message.count) || 1;
+
+            const time = Date.now();
+            const entries = (Array.isArray(message.items) ? message.items : []).map(({ kind, info }) => ({
+                time,
+                host: String(message.host || ""),
+                kind: String(kind || ""),
+                info: String(info || "")
+            }));
+
+            state.log = [...entries.reverse(), ...state.log].slice(0, LOG_LIMIT);
         }).then((state) => state && renderBadge(tabId, state));
     } else if (message.type === "announce") {
         updateTab(tabId, (state) => {

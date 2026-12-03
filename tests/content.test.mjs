@@ -48,5 +48,9 @@ test("removes a known ad container", async () => {
     await tick(300);
 
     assert.equal(slot.isConnected, false);
-    assert.ok(sent.some((message) => message.type === "blocked"));
+    const report = sent.find((message) => message.type === "blocked");
+
+    assert.equal(report.host, "filmizip.com");
+    // Round-tripped because the objects come from the jsdom realm.
+    assert.deepEqual(JSON.parse(JSON.stringify(report.items)), [{ kind: "ad container", info: "ins.adsbygoogle" }]);
 });

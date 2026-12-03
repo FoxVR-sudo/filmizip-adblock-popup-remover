@@ -1,3 +1,8 @@
+/*
+ * Popup & Overlay Blocker - by FoxVR-sudo
+ * https://github.com/FoxVR-sudo/filmizip-adblock-popup-remover
+ */
+
 /**
  * Isolated-world content script.
  *
@@ -126,10 +131,26 @@
         }
     }
 
-    function reportBlocked(count) {
-        if (count > 0) {
-            send({ type: "blocked", count });
+    /**
+     * Sends what was blocked, not just how many, so the popup can list it.
+     * Kinds and details are capped: the MAIN-world reports arrive through a
+     * DOM event the page could also fire, and a page-made string should not
+     * be able to bloat session storage.
+     */
+    function reportBlocked(items) {
+        if (items.length === 0) {
+            return;
         }
+
+        send({
+            type: "blocked",
+            count: items.length,
+            host: HOSTNAME,
+            items: items.slice(0, 10).map(({ kind, info }) => ({
+                kind: String(kind).slice(0, 40),
+                info: String(info).slice(0, 160)
+            }))
+        });
     }
 
     /** Describes a node compactly enough to identify it in the console. */
@@ -265,7 +286,7 @@
     }
 
     function removeAdContainers(roots) {
-        let removed = 0;
+        const removed = [];
 
         for (const selector of REMOVE_SELECTORS) {
             eachMatch(roots, selector, (node) => {
@@ -274,8 +295,8 @@
                 }
 
                 log("removed ad container", describe(node), `(matched ${selector})`);
+                removed.push({ kind: "ad container", info: describe(node) });
                 node.remove();
-                removed += 1;
             });
         }
 
@@ -325,7 +346,7 @@
     }
 
     function removeOverlays(roots) {
-        let removed = 0;
+        const removed = [];
 
         for (const root of roots) {
             const candidates = [];
@@ -353,8 +374,8 @@
 
                 if (isBlockingOverlay(node)) {
                     log("removed overlay", describe(node));
+                    removed.push({ kind: "overlay", info: describe(node) });
                     node.remove();
-                    removed += 1;
                 }
             }
         }
@@ -389,11 +410,12 @@
             return;
         }
 
-        const removed =
-            (modules.ads ? removeAdContainers(roots) : 0) +
-            (modules.overlays ? removeOverlays(roots) : 0);
+        const removed = [
+            ...(modules.ads ? removeAdContainers(roots) : []),
+            ...(modules.overlays ? removeOverlays(roots) : [])
+        ];
 
-        if (removed > 0) {
+        if (removed.length > 0) {
             unlockScroll();
             reportBlocked(removed);
         }
@@ -544,10 +566,13 @@
     // The MAIN-world script cannot reach runtime.sendMessage, so it reports
     // each block through a DOM event that this script forwards to the badge.
     document.addEventListener(BLOCK_EVENT, (event) => {
-        const [kind, info = ""] = String(event.detail || "").split("|");
+        const detail = String(event.detail || "");
+        const split = detail.indexOf("|");
+        const kind = split < 0 ? detail : detail.slice(0, split);
+        const info = split < 0 ? "" : detail.slice(split + 1);
 
         log(`blocked ${kind}`, info);
-        reportBlocked(1);
+        reportBlocked([{ kind, info }]);
     });
 
     const observer = new MutationObserver((mutations) => {

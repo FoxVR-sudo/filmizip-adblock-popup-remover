@@ -1,3 +1,8 @@
+/*
+ * Popup & Overlay Blocker - by FoxVR-sudo
+ * https://github.com/FoxVR-sudo/filmizip-adblock-popup-remover
+ */
+
 /**
  * MAIN-world script.
  *
