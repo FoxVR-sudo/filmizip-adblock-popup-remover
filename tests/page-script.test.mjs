@@ -103,3 +103,14 @@ test("blocks a scripted click on a casino sign-up carrying s2s tracking", () => 
 
     assert.ok(blocked.some((detail) => detail.startsWith("synthetic anchor click|")));
 });
+
+test("blocks a scripted click on an AliExpress affiliate link", () => {
+    const { win, blocked } = loadPageScript();
+    const link = win.document.createElement("a");
+
+    link.href = "https://www.aliexpress.com/item/1.html?aff_fcid=abc&aff_trace_key=def&aff_platform=link-c-tool";
+    link.target = "_blank";
+    link.click();
+
+    assert.ok(blocked.some((detail) => detail.startsWith("synthetic anchor click|")));
+});

@@ -92,7 +92,7 @@ export function loadContentScript(stored = {}, url = "https://filmizip.com/") {
 export function fakeBackgroundApi({ session = {}, local = {}, origins = [], manifestMatches = [] } = {}) {
     const jitter = () => tick(Math.random() * 5);
     const listeners = { message: [], added: [], installed: [], storage: [] };
-    const state = { session, local, registered: [], duplicateErrors: 0, matches: null, badge: {}, rules: [] };
+    const state = { session, local, registered: [], duplicateErrors: 0, matches: null, badge: {}, rules: [], registerCalls: 0, ruleUpdates: 0 };
 
     const api = {
         runtime: {
@@ -129,6 +129,7 @@ export function fakeBackgroundApi({ session = {}, local = {}, origins = [], mani
                 }
 
                 state.matches = scripts[0].matches;
+                state.registerCalls += 1;
             }
         },
         declarativeNetRequest: {
@@ -148,6 +149,7 @@ export function fakeBackgroundApi({ session = {}, local = {}, origins = [], mani
                 }
 
                 state.rules = [...kept, ...structuredClone(addRules)];
+                state.ruleUpdates += 1;
             }
         },
         storage: {

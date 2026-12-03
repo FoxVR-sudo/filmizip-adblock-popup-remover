@@ -156,6 +156,9 @@ const AD_NETWORK_DOMAINS = [
     "webls.net"
 ];
 
+/** Click redirectors of affiliate programmes - see rule 5. */
+const AFFILIATE_REDIRECTORS = ["s.click.aliexpress.com"];
+
 /**
  * Everything except main_frame for the network list: opening a page is
  * otherwise the user's own decision. Rule 4 is the one exception.
@@ -167,7 +170,7 @@ const BLOCKED_TYPES = ["script", "sub_frame", "xmlhttprequest", "image", "media"
  * declarativeNetRequest regexFilter accepts. Matching is case-insensitive by
  * default.
  */
-const TRACKING_PARAM_RE2 = "[?&](click_?id|zone_?id|sub_?id|spot_?id|campaign_?id|aff_?id|pub_?id|btag|s2s\\.[a-z_]+)=";
+const TRACKING_PARAM_RE2 = "[?&](click_?id|zone_?id|sub_?id|spot_?id|campaign_?id|aff(_?id|_[a-z_]+)|pub_?id|btag|s2s\\.[a-z_]+)=";
 
 /** "*://abstream.to/*" -> "abstream.to" */
 function hostFromOrigin(origin) {
@@ -189,6 +192,18 @@ async function wantedNetworkRules() {
     const block = { type: "block" };
 
     return [
+        {
+            // Affiliate click redirectors are only ever an ad, so they are
+            // also refused as a page of their own.
+            id: 5,
+            priority: 1,
+            action: block,
+            condition: {
+                requestDomains: AFFILIATE_REDIRECTORS,
+                initiatorDomains,
+                resourceTypes: ["main_frame", ...BLOCKED_TYPES]
+            }
+        },
         {
             id: 1,
             priority: 1,
