@@ -1,0 +1,94 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { loadPageScript } from "./helpers.mjs";
+
+const AD = "https://ads.example/landing";
+
+test("blocks a cross-origin window.open on the page itself", () => {
+    const { win, opened } = loadPageScript();
+
+    assert.equal(win.open(AD), null);
+    assert.deepEqual(opened, []);
+});
+
+test("guards window.open inside a freshly inserted about:blank iframe", () => {
+    const { win, opened } = loadPageScript();
+    const frame = win.document.createElement("iframe");
+
+    win.document.body.appendChild(frame);
+
+    assert.equal(frame.contentWindow.open(AD), null);
+    assert.deepEqual(opened, []);
+});
+
+test("guards a frame reached through window.frames, which skips contentWindow", () => {
+    const { win, opened } = loadPageScript();
+
+    win.document.body.append(win.document.createElement("iframe"));
+
+    assert.equal(win.frames[win.frames.length - 1].open(AD), null);
+    assert.deepEqual(opened, []);
+});
+
+test("guards frames nested inside a guarded frame", () => {
+    const { win, opened } = loadPageScript();
+    const outer = win.document.createElement("iframe");
+
+    win.document.body.appendChild(outer);
+
+    const inner = outer.contentDocument.createElement("iframe");
+
+    outer.contentDocument.body.appendChild(inner);
+
+    assert.equal(inner.contentWindow.open(AD), null);
+    assert.deepEqual(opened, []);
+});
+
+test("routes three-argument document.open through the guard", () => {
+    const { win, opened } = loadPageScript();
+
+    assert.equal(win.document.open(AD, "_blank", ""), null);
+    assert.deepEqual(opened, []);
+});
+
+test("blocks a scripted click on an affiliate link", () => {
+    const { win, blocked } = loadPageScript();
+    const link = win.document.createElement("a");
+
+    link.href = "https://shop.example/?click_id=42";
+    link.target = "_blank";
+    link.click();
+
+    assert.ok(blocked.some((detail) => detail.startsWith("synthetic anchor click|")));
+});
+
+test("lets a scripted click on an ordinary link through", () => {
+    const { win, blocked } = loadPageScript();
+    const link = win.document.createElement("a");
+
+    // A hash link, because jsdom cannot perform a real navigation.
+    link.href = "#episodes";
+    link.click();
+
+    assert.deepEqual(blocked, []);
+});
+
+test("stands down when the blocker is switched off", () => {
+    const { win, opened } = loadPageScript();
+
+    win.document.documentElement.dataset.popupBlocker = "off";
+
+    assert.notEqual(win.open(AD), null);
+    assert.deepEqual(opened, [AD]);
+});
+
+// Runs right after page load on purpose: performance.now() is still under a
+// second there, which is exactly when a zero-initialised gesture clock let
+// every open through.
+test("refuses window.open without a user gesture even when same-origin", () => {
+    const { win, opened, blocked } = loadPageScript();
+
+    assert.equal(win.open("/film/2"), null);
+    assert.deepEqual(opened, []);
+    assert.match(blocked[0], /no user gesture/);
+});

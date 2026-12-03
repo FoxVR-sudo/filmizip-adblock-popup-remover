@@ -95,7 +95,9 @@
 
     const GESTURE_WINDOW_MS = 1000;
 
-    let lastGesture = 0;
+    // Not 0: performance.now() counts from page load, so a zero start would
+    // treat the page's first second as "within a gesture" with none made.
+    let lastGesture = -Infinity;
     let opensSinceGesture = 0;
 
     function noteGesture(event) {

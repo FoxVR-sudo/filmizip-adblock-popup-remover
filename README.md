@@ -108,6 +108,7 @@ anywhere.
 
 ```sh
 npm install
+npm test              # jsdom tests for the guard, content script and background
 npm run lint          # web-ext lint - run this before every AMO upload
 npm start             # launches Firefox with the extension loaded
 npm run build         # dist/popup_overlay_blocker-<version>.zip        (Firefox)
