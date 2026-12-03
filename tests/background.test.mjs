@@ -89,7 +89,7 @@ test("network rules cover Filmizip by initiator and its open tabs by id", async 
     const { api, state } = fakeBackgroundApi({ tabs: [FILMIZIP_TAB, OTHER_TAB] });
 
     startBackground(api);
-    await waitFor(() => state.rules.length === 5 && state.sessionRules.length === 5);
+    await waitFor(() => state.rules.length === 7 && state.sessionRules.length === 5);
 
     for (const rule of state.rules) {
         assert.equal(rule.action.type, "block");
@@ -105,7 +105,7 @@ test("network rules cover Filmizip by initiator and its open tabs by id", async 
 
     // Only the affiliate rules may stop a page from opening.
     for (const rule of state.rules) {
-        assert.equal(rule.condition.resourceTypes.includes("main_frame"), rule.id === 4 || rule.id === 5);
+        assert.equal(rule.condition.resourceTypes.includes("main_frame"), rule.id === 4 || rule.id === 5 || rule.id === 6);
     }
 
     assert.ok(state.rules.find((rule) => rule.id === 1).condition.requestDomains.includes("popads.net"));
@@ -120,6 +120,23 @@ test("network rules cover Filmizip by initiator and its open tabs by id", async 
     assert.ok(landing.test("https://www.aliexpress.com/item/1.html?aff_fcid=x&aff_trace_key=y"));
     assert.ok(!landing.test("https://filmizip.com/film/1?page=2"));
     assert.ok(!landing.test("https://x.example/?s2sXreq=1"));
+
+    const monetag = new RegExp(state.rules.find((rule) => rule.id === 6).condition.regexFilter, "i");
+
+    assert.ok(monetag.test("https://interlinecustomroofingllc.com/4/db08bdb3d7878e112d123a5aa6bfbc25?refer=https%3A%2F%2Ffilmizip.com%2F"));
+    assert.ok(!monetag.test("https://filmizip.com/4/serial"));
+
+    const library = state.rules.find((rule) => rule.id === 7);
+    const libraryRe = new RegExp(library.condition.regexFilter, "i");
+
+    assert.ok(libraryRe.test("https://llvpn.com/tag.min.js"));
+    assert.ok(libraryRe.test("https://some-rotating.example/aclib.js?v=3"));
+    assert.ok(!libraryRe.test("https://cdn.example/catalog.min.js"));
+    // The dots are literal: a look-alike name does not match.
+    assert.ok(!libraryRe.test("https://cdn.example/tagxmin.js"));
+    assert.ok(!libraryRe.test("https://cdn.example/aclibxjs"));
+    assert.deepEqual(library.condition.resourceTypes, ["script"]);
+    assert.deepEqual(library.condition.excludedRequestDomains, ["filmizip.com", "vidmoly.biz"]);
 });
 
 test("tab rules follow Filmizip tabs as they open and close", async () => {
@@ -155,8 +172,8 @@ test("network rules follow the main switch and the network module", async () => 
 
     state.local = { enabled: true };
     listeners.storage.forEach((fn) => fn({ enabled: {} }, "local"));
-    await waitFor(() => state.rules.length === 5 && state.sessionRules.length === 5);
-    assert.equal(state.rules.length, 5);
+    await waitFor(() => state.rules.length === 7 && state.sessionRules.length === 5);
+    assert.equal(state.rules.length, 7);
 });
 
 test("repeated start-up events never collide on rule ids, and old per-host scripts are removed", async () => {
@@ -174,8 +191,8 @@ test("repeated start-up events never collide on rule ids, and old per-host scrip
     await waitFor(() => state.ruleUpdates === 3 && state.sessionUpdates === 3);
     await tick(50);
 
-    assert.equal(state.rules.length, 5);
-    assert.equal(state.sessionRules.length, 5);
+    assert.equal(state.rules.length, 7);
+    assert.equal(state.sessionRules.length, 7);
     assert.deepEqual(state.registered, []);
 });
 

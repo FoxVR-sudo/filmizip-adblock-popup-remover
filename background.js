@@ -155,6 +155,12 @@ const BLOCKED_TYPES = ["script", "sub_frame", "xmlhttprequest", "image", "media"
  */
 const TRACKING_PARAM_RE2 = "[?&](click_?id|zone_?id|sub_?id|spot_?id|campaign_?id|aff(_?id|_[a-z_]+)|pub_?id|btag|s2s\\.[a-z_]+)=";
 
+/** Monetag click-layer URLs, as seen on Filmizip in 2026. */
+const MONETAG_CLICK_RE2 = "^https?://[^/]+/4/[0-9a-f]{32}([?#]|$)";
+
+/** Script file names of the ad libraries Filmizip loads. */
+const AD_LIBRARY_RE2 = "/(aclib|tag\\.min)\\.js([?#]|$)";
+
 /** Session rule ids are the dynamic ids plus this offset. */
 const SESSION_ID_OFFSET = 100;
 
@@ -182,7 +188,15 @@ function networkRules(scope, idOffset = 0) {
         rule(4, { regexFilter: TRACKING_PARAM_RE2, resourceTypes: ["main_frame", "sub_frame"] }),
         // Affiliate click redirectors are only ever an ad, so they are also
         // refused as a page of their own.
-        rule(5, { requestDomains: AFFILIATE_REDIRECTORS, resourceTypes: ["main_frame", ...BLOCKED_TYPES] })
+        rule(5, { requestDomains: AFFILIATE_REDIRECTORS, resourceTypes: ["main_frame", ...BLOCKED_TYPES] }),
+        // Monetag's click layer: https://<rotating domain>/4/<32 hex>?refer=...
+        // The domains are throwaway, the path shape is not. It is both the
+        // invisible link's target and the first hop of the tab it opens.
+        rule(6, { regexFilter: MONETAG_CLICK_RE2, resourceTypes: ["main_frame", ...BLOCKED_TYPES] }),
+        // The ad libraries that lay the click layers down: Adcash's aclib.js
+        // and Monetag's tag.min.js, both served from rotating domains. Stopping
+        // them means no invisible link is ever placed.
+        rule(7, { regexFilter: AD_LIBRARY_RE2, resourceTypes: ["script"], excludedRequestDomains: STATIC_HOSTS })
     ];
 }
 
